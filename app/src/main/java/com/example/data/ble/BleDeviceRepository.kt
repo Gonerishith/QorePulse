@@ -38,7 +38,9 @@ data class ScannedBleDevice(
     val name: String,
     val rssi: Int,
     val isLikelyPebble: Boolean,
-    val lastSeenMillis: Long
+    val lastSeenMillis: Long,
+    val sourceLabel: String = "Nearby",
+    val isConnectedToSystem: Boolean = false
 )
 
 enum class BleConnectionStatus {
@@ -53,6 +55,7 @@ data class BleUiState(
     val isSupported: Boolean = true,
     val isBluetoothEnabled: Boolean = false,
     val isScanning: Boolean = false,
+    val knownDevices: List<ScannedBleDevice> = emptyList(),
     val scannedDevices: List<ScannedBleDevice> = emptyList(),
     val connectedAddress: String? = null,
     val connectedName: String? = null,
@@ -84,6 +87,7 @@ class BleDeviceRepository(
 
     private var activeGatt: BluetoothGatt? = null
     private var scanJob: Job? = null
+    private var connectTimeoutJob: Job? = null
     private val readQueue = ArrayDeque<BluetoothGattCharacteristic>()
     private var isReading = false
 
@@ -94,6 +98,67 @@ class BleDeviceRepository(
                 isBluetoothEnabled = adapter?.isEnabled == true
             )
         }
+        if (hasBlePermissions() && adapter?.isEnabled == true) {
+            refreshKnownDevices()
+        }
+    }
+
+    /**
+     * Queries actively connected GATT devices and system-paired (bonded) devices.
+     * Essential because most fitness trackers (including PBL Qore 2) stop broadcasting
+     * BLE advertisements once actively connected to their official companion app.
+     */
+    @SuppressLint("MissingPermission")
+    fun refreshKnownDevices() {
+        val btAdapter = adapter ?: return
+        if (!btAdapter.isEnabled || !hasBlePermissions()) return
+
+        val found = linkedMapOf<String, ScannedBleDevice>()
+        val now = System.currentTimeMillis()
+
+        // 1. Actively connected GATT devices (sees trackers even when not advertising)
+        runCatching {
+            bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT).orEmpty().forEach { dev ->
+                val addr = dev.address ?: return@forEach
+                val devName = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: "Connected BLE Device"
+                found[addr] = ScannedBleDevice(
+                    address = addr,
+                    name = devName,
+                    rssi = 0,
+                    isLikelyPebble = isLikelyPebbleName(devName),
+                    lastSeenMillis = now,
+                    sourceLabel = "Connected",
+                    isConnectedToSystem = true
+                )
+            }
+        }
+
+        // 2. Paired / bonded devices on the phone
+        runCatching {
+            btAdapter.bondedDevices.orEmpty().forEach { dev ->
+                val addr = dev.address ?: return@forEach
+                if (found.containsKey(addr)) return@forEach
+                val devName = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: "Paired Device"
+                found[addr] = ScannedBleDevice(
+                    address = addr,
+                    name = devName,
+                    rssi = 0,
+                    isLikelyPebble = isLikelyPebbleName(devName),
+                    lastSeenMillis = now,
+                    sourceLabel = "Paired",
+                    isConnectedToSystem = false
+                )
+            }
+        }
+
+        val sorted = found.values.sortedWith(
+            compareByDescending<ScannedBleDevice> { it.isLikelyPebble }
+                .thenByDescending { it.isConnectedToSystem }
+                .thenBy { it.name.lowercase() }
+        )
+        _state.update { it.copy(knownDevices = sorted) }
     }
 
     fun requiredPermissions(): Array<String> =
@@ -118,14 +183,14 @@ class BleDeviceRepository(
             val advName = result.scanRecord?.deviceName
                 ?: runCatching { device.name }.getOrNull()
                 ?: "Unnamed BLE Device"
-            val likely = listOf("pebble", "qore", "pfb21", "halo", "wellness")
-                .any { advName.lowercase().contains(it) }
+            val likely = isLikelyPebbleName(advName)
             val entry = ScannedBleDevice(
                 address = addr,
                 name = advName,
                 rssi = result.rssi,
                 isLikelyPebble = likely,
-                lastSeenMillis = System.currentTimeMillis()
+                lastSeenMillis = System.currentTimeMillis(),
+                sourceLabel = "Nearby"
             )
             _state.update { current ->
                 val map = current.scannedDevices.associateBy { it.address }.toMutableMap()
@@ -164,6 +229,7 @@ class BleDeviceRepository(
             return
         }
         stopScan()
+        refreshKnownDevices()
         val scanner = btAdapter.bluetoothLeScanner ?: run {
             _state.update { it.copy(statusMessage = "BLE scanner unavailable right now.") }
             return
@@ -211,6 +277,28 @@ class BleDeviceRepository(
         }
     }
 
+    fun connectByAddress(rawAddress: String, label: String? = null) {
+        val normalized = rawAddress.trim().uppercase().replace('-', ':')
+        val macRegex = Regex("^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+        if (!macRegex.matches(normalized)) {
+            _state.update {
+                it.copy(statusMessage = "Enter a valid MAC address like 8B:8D:3B:BF:0C:38.")
+            }
+            return
+        }
+        val display = label?.takeIf { it.isNotBlank() } ?: "BLE Device ($normalized)"
+        connectTo(
+            ScannedBleDevice(
+                address = normalized,
+                name = display,
+                rssi = 0,
+                isLikelyPebble = isLikelyPebbleName(display),
+                lastSeenMillis = System.currentTimeMillis(),
+                sourceLabel = "Manual"
+            )
+        )
+    }
+
     @SuppressLint("MissingPermission")
     fun connectTo(device: ScannedBleDevice) {
         if (!hasBlePermissions()) {
@@ -219,7 +307,10 @@ class BleDeviceRepository(
         }
         stopScan()
         disconnect()
-        val btDevice = runCatching { adapter?.getRemoteDevice(device.address) }.getOrNull() ?: return
+        val btDevice = runCatching { adapter?.getRemoteDevice(device.address) }.getOrNull() ?: run {
+            _state.update { it.copy(statusMessage = "Invalid Bluetooth device address: ${device.address}") }
+            return
+        }
         _state.update {
             it.copy(
                 connectedAddress = device.address,
@@ -231,14 +322,28 @@ class BleDeviceRepository(
                 manufacturerName = null,
                 modelNumber = null,
                 firmwareRevision = null,
-                statusMessage = "Connecting to ${device.name}…"
+                statusMessage = "Connecting to ${device.name} (${device.address})…"
             )
         }
         activeGatt = btDevice.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        connectTimeoutJob = scope.launch {
+            delay(10_000L)
+            if (_state.value.connectionStatus == BleConnectionStatus.CONNECTING) {
+                disconnect()
+                _state.update {
+                    it.copy(
+                        connectionStatus = BleConnectionStatus.ERROR,
+                        statusMessage = "Connection timed out for ${device.name}. Random beacons ignore GATT; if your PBL Qore 2 is open in the official app, tap it under Connected & Paired or temporarily force-close the official app."
+                    )
+                }
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun disconnect() {
+        connectTimeoutJob?.cancel()
+        connectTimeoutJob = null
         readQueue.clear()
         isReading = false
         val gatt = activeGatt
@@ -275,6 +380,8 @@ class BleDeviceRepository(
             }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
+                    connectTimeoutJob?.cancel()
+                    connectTimeoutJob = null
                     _state.update {
                         it.copy(
                             connectionStatus = BleConnectionStatus.DISCOVERING,
@@ -284,6 +391,8 @@ class BleDeviceRepository(
                     runCatching { gatt.discoverServices() }
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    connectTimeoutJob?.cancel()
+                    connectTimeoutJob = null
                     runCatching { gatt.close() }
                     if (activeGatt == gatt) activeGatt = null
                     _state.update {
@@ -485,6 +594,15 @@ class BleDeviceRepository(
         private const val UUID_MODEL_NUMBER = "00002a24-0000-1000-8000-00805f9b34fb"
         private const val UUID_FIRMWARE_REV = "00002a26-0000-1000-8000-00805f9b34fb"
 
+        private val PEBBLE_NAME_HINTS = listOf(
+            "pebble", "qore", "pbl", "pfb21", "rs25", "halo", "wellness"
+        )
+
+        fun isLikelyPebbleName(name: String): Boolean {
+            val lower = name.lowercase()
+            return PEBBLE_NAME_HINTS.any { lower.contains(it) }
+        }
+
         private val STANDARD_READ_UUIDS = setOf(
             UUID_BATTERY_LEVEL, UUID_MANUFACTURER, UUID_MODEL_NUMBER, UUID_FIRMWARE_REV
         )
@@ -497,21 +615,28 @@ class BleDeviceRepository(
         private fun serviceName(uuid: String): String = when (shortUuid(uuid)) {
             "0x1800" -> "Generic Access"
             "0x1801" -> "Generic Attribute"
+            "0x1809" -> "Health Thermometer"
             "0x180A" -> "Device Information"
             "0x180D" -> "Heart Rate"
             "0x180F" -> "Battery Service"
             "0x1814" -> "Running Speed & Cadence"
+            "0x1816" -> "Cycling Speed & Cadence"
+            "0x181A" -> "Environmental Sensing"
             "0x181C" -> "User Data"
+            "0x1822" -> "Pulse Oximeter (SpO₂)"
             else -> "Vendor / Proprietary Service"
         }
 
         private fun characteristicName(uuid: String): String = when (shortUuid(uuid)) {
             "0x2A00" -> "Device Name"
             "0x2A19" -> "Battery Level"
+            "0x2A1C" -> "Temperature Measurement"
             "0x2A24" -> "Model Number"
             "0x2A26" -> "Firmware Revision"
             "0x2A29" -> "Manufacturer Name"
             "0x2A37" -> "Heart Rate Measurement"
+            "0x2A5E" -> "PLX Spot-Check (SpO₂)"
+            "0x2A5F" -> "PLX Continuous (SpO₂)"
             else -> "Vendor Characteristic"
         }
     }

@@ -1,5 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -18,6 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +51,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,7 +64,9 @@ import com.example.data.model.Formatters
 import com.example.data.model.MetricSeriesPoint
 import com.example.data.model.SleepStageBlock
 import com.example.data.model.SleepStageType
+import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
+import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
 import com.example.ui.theme.SpectrumAmber
 import com.example.ui.theme.SpectrumCyan
@@ -60,6 +78,97 @@ import com.example.ui.theme.StageDeep
 import com.example.ui.theme.StageLight
 import com.example.ui.theme.StageRem
 import com.example.ui.theme.StageUnspecified
+
+enum class ActivityChartMetric(
+    val shortLabel: String,
+    val chartTitle: String
+) {
+    STEPS("Steps", "Steps trend"),
+    ACTIVE_CALORIES("Active kcal", "Active calories trend"),
+    DISTANCE("Distance", "Distance trend")
+}
+
+@Composable
+fun ActivityMetricSwitcher(
+    selectedMetric: ActivityChartMetric,
+    onSelectMetric: (ActivityChartMetric) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val c = QoreTheme.colors
+    Surface(
+        color = c.ghostTrack.copy(alpha = if (c.isDark) 0.65f else 0.75f),
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.45f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ActivityChartMetric.entries.forEach { metric ->
+                val active = selectedMetric == metric
+                val (icon, activeTint) = when (metric) {
+                    ActivityChartMetric.STEPS -> Icons.AutoMirrored.Rounded.DirectionsWalk to AccentSteps
+                    ActivityChartMetric.ACTIVE_CALORIES -> Icons.Rounded.LocalFireDepartment to AccentAmber
+                    ActivityChartMetric.DISTANCE -> Icons.Rounded.Route to AccentEmerald
+                }
+                val bgColor by animateColorAsState(
+                    targetValue = if (active) c.activePill else Color.Transparent,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "switcher_bg_${metric.name}"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (active) c.onActivePill else c.inkMuted,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "switcher_text_${metric.name}"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (active) activeTint else c.inkMuted,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "switcher_icon_${metric.name}"
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgColor)
+                        .semantics {
+                            selected = active
+                        }
+                        .testTag("activity_metric_${metric.name.lowercase()}")
+                        .clickable(role = Role.Tab) { onSelectMetric(metric) }
+                        .padding(horizontal = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = metric.shortLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = textColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * Signature rounded bar chart inspired by Reference Screenshot 3:
@@ -77,6 +186,7 @@ fun SpectrumBarChartCard(
     points: List<MetricSeriesPoint>,
     valueFormatter: (Double) -> String,
     emptyHint: String = "No synced readings in this range",
+    headerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
@@ -94,36 +204,56 @@ fun SpectrumBarChartCard(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Column {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkMuted
-                    )
-                    Text(
-                        text = headlineValue,
-                        style = MaterialTheme.typography.displayMedium,
-                        color = c.ink
-                    )
-                }
-                if (!deltaBadge.isNullOrBlank()) {
-                    Surface(
-                        color = if (deltaPositive) c.emeraldBg else c.heartBg,
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
+            AnimatedContent(
+                targetState = Triple(title, headlineValue, deltaBadge to deltaPositive),
+                transitionSpec = {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                },
+                label = "chart_header_transition"
+            ) { (curTitle, curHeadline, curDelta) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = deltaBadge,
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
-                            color = if (deltaPositive) AccentEmerald else SpectrumRose,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            text = curTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.inkMuted
+                        )
+                        Text(
+                            text = curHeadline,
+                            style = MaterialTheme.typography.displayMedium.copy(
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = c.ink
                         )
                     }
+                    val badge = curDelta.first
+                    val positive = curDelta.second
+                    if (!badge.isNullOrBlank()) {
+                        Surface(
+                            color = if (positive) c.emeraldBg else c.heartBg,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 11.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (positive) AccentEmerald else SpectrumRose,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
                 }
+            }
+
+            if (headerSlot != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                headerSlot()
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -185,7 +315,12 @@ fun SpectrumBarChartCard(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     // Dashed avg reference line aligned strictly with the 104.dp bar container
                     if (avgVal != null) {
-                        val avgRatio = (avgVal / maxVal).toFloat().coerceIn(0.06f, 0.94f)
+                        val targetAvgRatio = (avgVal / maxVal).toFloat().coerceIn(0.06f, 0.94f)
+                        val avgRatio by animateFloatAsState(
+                            targetValue = targetAvgRatio,
+                            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                            label = "chart_avg_ratio"
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -225,9 +360,14 @@ fun SpectrumBarChartCard(
                         points.forEachIndexed { idx, point ->
                             val isSelected = idx == selectedIdx
                             val valDouble = point.value
-                            val frac = if (valDouble != null && maxVal > 0) {
+                            val targetFrac = if (valDouble != null && maxVal > 0) {
                                 (valDouble / maxVal).toFloat().coerceIn(0.06f, 1f)
                             } else 0f
+                            val animatedFrac by animateFloatAsState(
+                                targetValue = targetFrac,
+                                animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                                label = "bar_frac_$idx"
+                            )
 
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -248,7 +388,8 @@ fun SpectrumBarChartCard(
                                                 text = valueFormatter(valDouble),
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 9.5.sp
+                                                    fontSize = 9.5.sp,
+                                                    fontFeatureSettings = "tnum"
                                                 ),
                                                 color = c.onActivePill,
                                                 maxLines = 1,
@@ -286,7 +427,7 @@ fun SpectrumBarChartCard(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .fillMaxHeight(frac)
+                                                .fillMaxHeight(animatedFrac.coerceAtLeast(0.01f))
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .then(fillModifier)
                                         )

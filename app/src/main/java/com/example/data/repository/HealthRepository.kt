@@ -15,15 +15,19 @@ import com.example.data.model.HeartRate24hData
 import com.example.data.model.HeartRateTrendPoint
 import com.example.data.model.MetricSeriesPoint
 import com.example.data.model.RangeMode
+import com.example.data.model.SleepOvernightVitals
 import com.example.data.model.SleepStageBlock
 import com.example.data.model.SleepStageBreakdown
+import com.example.data.model.SleepStageRatio
 import com.example.data.model.SleepStageType
 import com.example.data.model.SleepSummary
+import com.example.data.model.SportModeSummary
 import com.example.data.model.SyncResult
 import com.example.data.model.SyncStatus
 import com.example.data.model.VitalSummary
 import com.example.data.model.VitalType
 import com.example.data.prefs.UserPreferencesRepository
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -238,8 +242,23 @@ class HealthRepository(
          * If multiple sources exist on the same date, picks the highest reported count for steps/calories
          * to minimize double-counting when "All Sources" is selected.
          */
-        fun aggregateActivityTotals(rows: List<DailyActivityEntity>): ActivityTotals {
-            if (rows.isEmpty()) return ActivityTotals()
+        fun aggregateActivityTotals(
+            rows: List<DailyActivityEntity>,
+            workouts: List<WorkoutSessionEntity> = emptyList(),
+            vitalSamples: List<VitalSampleEntity> = emptyList()
+        ): ActivityTotals {
+            val workoutMinutes = workouts.sumOf { it.durationMinutes }
+            val workoutCount = workouts.size
+            val floorsSamples = vitalSamples.filter { it.metricType == VitalType.FLOORS_CLIMBED.name }
+            val floors = if (floorsSamples.isNotEmpty()) floorsSamples.sumOf { it.value } else null
+
+            if (rows.isEmpty()) {
+                return ActivityTotals(
+                    workoutMinutes = workoutMinutes,
+                    workoutCount = workoutCount,
+                    floorsClimbed = floors
+                )
+            }
             val byDate = rows.groupBy { it.dateIso }
             val stepValues = byDate.values.mapNotNull { dayRows ->
                 dayRows.mapNotNull { it.steps }.maxOrNull()
@@ -258,7 +277,10 @@ class HealthRepository(
                 distanceMeters = if (distValues.isNotEmpty()) distValues.sum() else null,
                 activeCaloriesKcal = if (activeValues.isNotEmpty()) activeValues.sum() else null,
                 totalCaloriesKcal = if (totalValues.isNotEmpty()) totalValues.sum() else null,
-                recordedDays = byDate.size
+                recordedDays = byDate.size,
+                workoutMinutes = workoutMinutes,
+                workoutCount = workoutCount,
+                floorsClimbed = floors
             )
         }
 
@@ -464,6 +486,11 @@ class HealthRepository(
             } else {
                 null
             }
+            val restorative = if (asleep > 0 && (deep != null || rem != null)) {
+                ((((deep ?: 0) + (rem ?: 0)).toFloat() / asleep.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+            } else {
+                null
+            }
 
             return SleepStageBreakdown(
                 deepMinutes = deep,
@@ -472,8 +499,167 @@ class HealthRepository(
                 awakeMinutes = awake,
                 totalStageMinutes = total,
                 efficiencyPercent = efficiency,
+                restorativePercent = restorative,
                 sessionCountWithStages = staged.size
             )
+        }
+
+        /**
+         * Enriches each sleep session with sleep score, sleep stage ratios, time in bed, summary,
+         * and overnight vital averages (HR, SpO2, HRV, Body/Skin Temperature, Respiratory Rate)
+         * recorded inside the sleep window. Never fabricates missing readings.
+         */
+        fun enrichSleepSummaries(
+            sessions: List<SleepSummary>,
+            vitalSamples: List<VitalSampleEntity>,
+            sleepGoalMinutes: Int
+        ): List<SleepSummary> = sessions.map { s -> enrichSingleSleep(s, vitalSamples, sleepGoalMinutes) }
+
+        fun enrichSingleSleep(
+            session: SleepSummary,
+            vitalSamples: List<VitalSampleEntity>,
+            sleepGoalMinutes: Int
+        ): SleepSummary {
+            val inBed = ((session.endEpochMillis - session.startEpochMillis) / 60_000L)
+                .toInt()
+                .coerceAtLeast(session.totalMinutes)
+
+            val deep = session.deepMinutes
+            val light = session.lightMinutes
+            val rem = session.remMinutes
+            val awake = session.awakeMinutes
+            val stageTotal = (deep ?: 0) + (light ?: 0) + (rem ?: 0) + (awake ?: 0)
+            val asleepTotal = (deep ?: 0) + (light ?: 0) + (rem ?: 0)
+
+            val ratio = if (stageTotal > 0) {
+                val eff = if (awake != null) {
+                    ((asleepTotal.toFloat() / stageTotal.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+                } else null
+                SleepStageRatio(
+                    deepPercent = deep?.let { (it * 100f / stageTotal).coerceIn(0f, 100f) },
+                    lightPercent = light?.let { (it * 100f / stageTotal).coerceIn(0f, 100f) },
+                    remPercent = rem?.let { (it * 100f / stageTotal).coerceIn(0f, 100f) },
+                    awakePercent = awake?.let { (it * 100f / stageTotal).coerceIn(0f, 100f) },
+                    restorativePercent = if (asleepTotal > 0 && (deep != null || rem != null)) {
+                        (((deep ?: 0) + (rem ?: 0)) * 100f / asleepTotal).coerceIn(0f, 100f)
+                    } else null,
+                    efficiencyPercent = eff
+                )
+            } else {
+                null
+            }
+
+            fun windowSamples(type: VitalType): List<VitalSampleEntity> {
+                val inWindow = vitalSamples.filter {
+                    it.metricType == type.name &&
+                        it.timestampMillis in session.startEpochMillis..session.endEpochMillis
+                }
+                val sameSource = inWindow.filter { it.sourcePackage == session.sourcePackage }
+                return sameSource.ifEmpty { inWindow }
+            }
+
+            val hrSamples = windowSamples(VitalType.HEART_RATE)
+            val rhrDayFallback = vitalSamples.filter {
+                it.metricType == VitalType.RESTING_HR.name && it.dateIso == session.dateIso
+            }
+            val spo2Samples = windowSamples(VitalType.SPO2)
+            val hrvSamples = windowSamples(VitalType.HRV_RMSSD)
+            val bodyTempSamples = windowSamples(VitalType.BODY_TEMP)
+            val skinDeltaSamples = windowSamples(VitalType.SKIN_TEMP_DELTA)
+            val respSamples = windowSamples(VitalType.RESPIRATORY_RATE)
+
+            val hrValues = if (hrSamples.isNotEmpty()) hrSamples.map { it.value } else rhrDayFallback.map { it.value }
+            val spo2Values = spo2Samples.map { it.value }
+            val hrvValues = hrvSamples.map { it.value }
+            val bodyTempValues = bodyTempSamples.map { it.value }
+            val skinDeltaValues = skinDeltaSamples.map { it.value }
+            val respValues = respSamples.map { it.value }
+
+            val overnight = SleepOvernightVitals(
+                avgHeartRateBpm = if (hrValues.isNotEmpty()) hrValues.average() else null,
+                minHeartRateBpm = hrValues.minOrNull(),
+                maxHeartRateBpm = hrValues.maxOrNull(),
+                avgSpO2Percent = if (spo2Values.isNotEmpty()) spo2Values.average() else null,
+                minSpO2Percent = spo2Values.minOrNull(),
+                avgHrvMs = if (hrvValues.isNotEmpty()) hrvValues.average() else null,
+                avgBodyTempCelsius = if (bodyTempValues.isNotEmpty()) bodyTempValues.average() else null,
+                avgSkinTempDeltaCelsius = if (skinDeltaValues.isNotEmpty()) skinDeltaValues.average() else null,
+                avgRespiratoryRateBrpm = if (respValues.isNotEmpty()) respValues.average() else null
+            )
+
+            val score = computeSleepScore(
+                totalMinutes = session.totalMinutes,
+                sleepGoalMinutes = sleepGoalMinutes,
+                ratio = ratio,
+                overnight = overnight
+            )
+
+            val durText = com.example.data.model.Formatters.formatDurationMinutes(session.totalMinutes)
+            val parts = mutableListOf("$durText asleep")
+            parts += "Score $score/100"
+            ratio?.restorativePercent?.let { rest ->
+                parts += "${rest.roundToInt()}% restorative"
+            }
+            overnight.avgHeartRateBpm?.let { hr -> parts += "HR ${hr.roundToInt()} bpm" }
+            overnight.avgSpO2Percent?.let { sp -> parts += "SpO₂ ${String.format(Locale.getDefault(), "%.0f", sp)}%" }
+            overnight.avgHrvMs?.let { hrv -> parts += "HRV ${hrv.roundToInt()} ms" }
+
+            return session.copy(
+                sleepScore = score,
+                inBedMinutes = inBed,
+                stageRatio = ratio,
+                overnightVitals = overnight,
+                summaryText = parts.joinToString(" · ")
+            )
+        }
+
+        fun computeSleepScore(
+            totalMinutes: Int,
+            sleepGoalMinutes: Int,
+            ratio: SleepStageRatio?,
+            overnight: SleepOvernightVitals?
+        ): Int {
+            val goal = sleepGoalMinutes.coerceAtLeast(180).toDouble()
+            val durationRatio = (totalMinutes / goal).coerceIn(0.0, 1.05)
+            val durationScore = durationRatio * 50.0
+
+            val effScore = ratio?.efficiencyPercent?.let { eff ->
+                (eff / 100.0).coerceIn(0.3, 1.0) * 25.0
+            }
+
+            val restScore = ratio?.restorativePercent?.let { rest ->
+                // Optimal restorative (Deep + REM) ~ 40%
+                (rest / 42.0).coerceIn(0.2, 1.05) * 25.0
+            }
+
+            val raw = if (effScore != null && restScore != null) {
+                durationScore + effScore + restScore
+            } else {
+                // Without stage breakdowns, scale duration fairly up to 88 pts
+                (durationRatio * 86.0)
+            }
+
+            val spO2Penalty = if ((overnight?.minSpO2Percent ?: 100.0) < 92.0) 6.0 else 0.0
+            return (raw - spO2Penalty).roundToInt().coerceIn(15, 100)
+        }
+
+        fun computeSportsBreakdown(workouts: List<WorkoutSessionEntity>): List<SportModeSummary> {
+            if (workouts.isEmpty()) return emptyList()
+            return workouts.groupBy { it.exerciseLabel }
+                .map { (label, list) ->
+                    val cals = list.mapNotNull { it.activeCaloriesKcal }
+                    val dists = list.mapNotNull { it.distanceMeters }
+                    val hrs = list.mapNotNull { it.avgHeartRateBpm }
+                    SportModeSummary(
+                        exerciseLabel = label,
+                        sessionCount = list.size,
+                        totalDurationMinutes = list.sumOf { it.durationMinutes },
+                        totalCaloriesKcal = if (cals.isNotEmpty()) cals.sum() else null,
+                        totalDistanceMeters = if (dists.isNotEmpty()) dists.sum() else null,
+                        avgHeartRateBpm = if (hrs.isNotEmpty()) hrs.average() else null
+                    )
+                }
+                .sortedByDescending { it.totalDurationMinutes }
         }
 
         /**

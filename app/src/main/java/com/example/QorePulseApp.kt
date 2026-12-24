@@ -9,7 +9,7 @@ import com.example.data.prefs.UserPreferencesRepository
 import com.example.data.repository.ExportRepository
 import com.example.data.repository.HealthRepository
 
-class AppContainer(application: Application) {
+class AppContainer(val application: Application) {
     val database: QoreDatabase = QoreDatabase.getInstance(application)
     val preferences: UserPreferencesRepository = UserPreferencesRepository(application)
     val healthConnectManager: HealthConnectManager = HealthConnectManager(application)

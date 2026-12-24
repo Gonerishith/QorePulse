@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bedtime
@@ -44,6 +45,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.AccentSteps
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppTab
@@ -83,11 +88,30 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleWidgetIntent(intent)
         setContent {
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             QorePulseTheme(themeMode = prefs.themeMode) {
                 QorePulseRoot(viewModel = viewModel)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetIntent(intent)
+    }
+
+    private fun handleWidgetIntent(intent: android.content.Intent?) {
+        val tabName = intent?.getStringExtra(com.example.widget.QoreWidgetUpdater.EXTRA_START_TAB)
+        if (!tabName.isNullOrBlank()) {
+            runCatching { com.example.data.model.AppTab.valueOf(tabName) }
+                .getOrNull()
+                ?.let { viewModel.selectTab(it) }
+        }
+        if (intent?.getBooleanExtra(com.example.widget.QoreWidgetUpdater.EXTRA_TRIGGER_SYNC, false) == true) {
+            viewModel.triggerSync(daysBack = 30L, originLabel = "Widget")
         }
     }
 
@@ -124,8 +148,10 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
 
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val activityState by viewModel.activityTabState.collectAsStateWithLifecycle()
+    val readinessState by viewModel.readinessState.collectAsStateWithLifecycle()
     val sleepState by viewModel.sleepTabState.collectAsStateWithLifecycle()
     val vitalsState by viewModel.vitalsTabState.collectAsStateWithLifecycle()
+    val vitalsFocusSection by viewModel.vitalsFocusSection.collectAsStateWithLifecycle()
     val selectedWorkoutDetail by viewModel.selectedWorkoutDetail.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -141,9 +167,12 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         }
     }
 
-    // Re-check POST_NOTIFICATIONS when returning to Devices tab or resuming app
+    // Re-check POST_NOTIFICATIONS and connected/paired BLE devices when opening Devices tab
     LaunchedEffect(selectedTab) {
         notificationsGranted = QoreNotificationHelper.hasNotificationPermission(context)
+        if (selectedTab == AppTab.DEVICES) {
+            viewModel.refreshKnownBleDevices()
+        }
     }
 
     // Trigger deduplicated step goal notification when synced today steps hit goal
@@ -338,119 +367,157 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                     .fillMaxHeight(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                Crossfade(
-                    targetState = selectedTab,
-                    animationSpec = tween(durationMillis = 200),
-                    label = "tab_crossfade",
+                val pullRefreshState = rememberPullToRefreshState()
+                PullToRefreshBox(
+                    isRefreshing = isSyncing,
+                    onRefresh = {
+                        if (hcAvailability == HealthConnectAvailability.AVAILABLE && grantedPerms.isEmpty()) {
+                            requestHealthPermissions()
+                        } else {
+                            viewModel.triggerSync(daysBack = 30L, originLabel = "PullRefresh")
+                        }
+                    },
+                    state = pullRefreshState,
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullRefreshState,
+                            isRefreshing = isSyncing,
+                            containerColor = c.card,
+                            color = AccentSteps,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (useRail) Modifier.widthIn(max = 840.dp) else Modifier)
-                ) { tab ->
-                    when (tab) {
-                        AppTab.HOME -> HomeScreen(
-                            homeState = homeState,
-                            profile = prefs.profile,
-                            profileMetrics = profileMetrics,
-                            archiveStats = archiveStats,
-                            hcAvailability = hcAvailability,
-                            grantedCount = grantedPerms.size,
-                            totalPermCount = viewModel.requiredPermissions.size,
-                            stepGoal = prefs.stepGoal,
-                            sleepGoalMinutes = prefs.sleepGoalMinutes,
-                            unitSystem = prefs.unitSystem,
-                            selectedSource = prefs.selectedSource,
-                            lastSyncMillis = prefs.lastSyncMillis,
-                            isSyncing = isSyncing,
-                            onSync = { viewModel.triggerSync() },
-                            onRequestPermissions = { requestHealthPermissions() },
-                            onEditProfile = { viewModel.openEditProfile() },
-                            onNavigate = { viewModel.selectTab(it) }
-                        )
-                        AppTab.ACTIVITY -> ActivityScreen(
-                            state = activityState,
-                            profileMetrics = profileMetrics,
-                            rangeMode = rangeMode,
-                            bounds = bounds,
-                            stepGoal = prefs.stepGoal,
-                            unitSystem = prefs.unitSystem,
-                            onSelectMode = { viewModel.selectRangeMode(it) },
-                            onShiftPeriod = { viewModel.shiftPeriod(it) },
-                            onOpenCustomPicker = { showCustomDateDialog = true },
-                            onAdjustGoal = { viewModel.adjustStepGoal(it) },
-                            onWorkoutClick = { viewModel.openWorkoutDetail(it) },
-                            onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
-                            onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
-                        )
-                        AppTab.SLEEP -> SleepScreen(
-                            state = sleepState,
-                            rangeMode = rangeMode,
-                            bounds = bounds,
-                            sleepGoalMinutes = prefs.sleepGoalMinutes,
-                            onSelectMode = { viewModel.selectRangeMode(it) },
-                            onShiftPeriod = { viewModel.shiftPeriod(it) },
-                            onOpenCustomPicker = { showCustomDateDialog = true },
-                            onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) },
-                            onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
-                            onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
-                        )
-                        AppTab.VITALS -> VitalsScreen(
-                            state = vitalsState,
-                            userAge = prefs.profile.age,
-                            profileMetrics = profileMetrics,
-                            rangeMode = rangeMode,
-                            bounds = bounds,
-                            unitSystem = prefs.unitSystem,
-                            onSelectMode = { viewModel.selectRangeMode(it) },
-                            onShiftPeriod = { viewModel.shiftPeriod(it) },
-                            onOpenCustomPicker = { showCustomDateDialog = true }
-                        )
-                        AppTab.DEVICES -> DevicesScreen(
-                            hcAvailability = hcAvailability,
-                            permissionState = permissionState,
-                            backgroundSyncStatus = backgroundSyncStatus,
-                            grantedCount = grantedPerms.size,
-                            totalPermCount = viewModel.requiredPermissions.size,
-                            isSyncing = isSyncing,
-                            distinctSources = distinctSources,
-                            preferences = prefs,
-                            profileMetrics = profileMetrics,
-                            bleState = bleState,
-                            recentLogs = recentLogs,
-                            onEditProfile = { viewModel.openEditProfile() },
-                            onRequestHealthPermissions = { requestHealthPermissions() },
-                            onOpenHealthConnectSettings = {
-                                runCatching {
-                                    context.startActivity(
-                                        (context.applicationContext as QorePulseApp)
-                                            .container.healthConnectManager.createHealthConnectSettingsIntent()
+                ) {
+                    Crossfade(
+                        targetState = selectedTab,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "tab_crossfade",
+                        modifier = Modifier.fillMaxSize()
+                    ) { tab ->
+                        when (tab) {
+                            AppTab.HOME -> HomeScreen(
+                                homeState = homeState,
+                                profile = prefs.profile,
+                                profileMetrics = profileMetrics,
+                                archiveStats = archiveStats,
+                                hcAvailability = hcAvailability,
+                                grantedCount = grantedPerms.size,
+                                stepGoal = prefs.stepGoal,
+                                sleepGoalMinutes = prefs.sleepGoalMinutes,
+                                unitSystem = prefs.unitSystem,
+                                selectedSource = prefs.selectedSource,
+                                onRequestPermissions = { requestHealthPermissions() },
+                                onEditProfile = { viewModel.openEditProfile() },
+                                onNavigate = { viewModel.selectTab(it) }
+                            )
+                            AppTab.ACTIVITY -> ActivityScreen(
+                                state = activityState,
+                                readinessState = readinessState,
+                                profileMetrics = profileMetrics,
+                                rangeMode = rangeMode,
+                                bounds = bounds,
+                                stepGoal = prefs.stepGoal,
+                                unitSystem = prefs.unitSystem,
+                                onSelectMode = { viewModel.selectRangeMode(it) },
+                                onShiftPeriod = { viewModel.shiftPeriod(it) },
+                                onOpenCustomPicker = { showCustomDateDialog = true },
+                                onAdjustGoal = { viewModel.adjustStepGoal(it) },
+                                onWorkoutClick = { viewModel.openWorkoutDetail(it) },
+                                onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) },
+                                onNavigateToSleep = { viewModel.selectTab(AppTab.SLEEP) },
+                                onEditProfile = { viewModel.openEditProfile() },
+                                onNavigateToVitalSection = { viewModel.navigateToVitalSection(it) }
+                            )
+                            AppTab.SLEEP -> SleepScreen(
+                                state = sleepState,
+                                rangeMode = rangeMode,
+                                bounds = bounds,
+                                sleepGoalMinutes = prefs.sleepGoalMinutes,
+                                onSelectMode = { viewModel.selectRangeMode(it) },
+                                onShiftPeriod = { viewModel.shiftPeriod(it) },
+                                onOpenCustomPicker = { showCustomDateDialog = true },
+                                onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) },
+                                onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
+                            )
+                            AppTab.VITALS -> VitalsScreen(
+                                state = vitalsState,
+                                userAge = prefs.profile.age,
+                                profileMetrics = profileMetrics,
+                                rangeMode = rangeMode,
+                                bounds = bounds,
+                                unitSystem = prefs.unitSystem,
+                                focusSection = vitalsFocusSection,
+                                onConsumeFocusSection = { viewModel.clearVitalFocusSection() },
+                                onSelectMode = { viewModel.selectRangeMode(it) },
+                                onShiftPeriod = { viewModel.shiftPeriod(it) },
+                                onOpenCustomPicker = { showCustomDateDialog = true }
+                            )
+                            AppTab.DEVICES -> DevicesScreen(
+                                hcAvailability = hcAvailability,
+                                permissionState = permissionState,
+                                backgroundSyncStatus = backgroundSyncStatus,
+                                grantedCount = grantedPerms.size,
+                                totalPermCount = viewModel.requiredPermissions.size,
+                                isSyncing = isSyncing,
+                                distinctSources = distinctSources,
+                                preferences = prefs,
+                                profileMetrics = profileMetrics,
+                                bleState = bleState,
+                                recentLogs = recentLogs,
+                                onEditProfile = { viewModel.openEditProfile() },
+                                onRequestHealthPermissions = { requestHealthPermissions() },
+                                onOpenHealthConnectSettings = {
+                                    runCatching {
+                                        context.startActivity(
+                                            (context.applicationContext as QorePulseApp)
+                                                .container.healthConnectManager.createHealthConnectSettingsIntent()
+                                        )
+                                    }
+                                },
+                                onInstallHealthConnect = { requestHealthPermissions() },
+                                onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
+                                onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
+                                onSelectSyncInterval = { viewModel.setSyncIntervalHours(it) },
+                                onSelectSource = { viewModel.setSourceFilter(it) },
+                                onScanBle = { startBleScanWithPermissions() },
+                                onStopBleScan = { viewModel.stopBleScan() },
+                                onRefreshBleKnown = {
+                                    if (viewModel.bleRepo.hasBlePermissions()) {
+                                        viewModel.refreshKnownBleDevices()
+                                    } else {
+                                        blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+                                    }
+                                },
+                                onConnectBle = { viewModel.connectBleDevice(it) },
+                                onConnectBleByAddress = { addr ->
+                                    if (viewModel.bleRepo.hasBlePermissions()) {
+                                        viewModel.connectBleByAddress(addr)
+                                    } else {
+                                        blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+                                    }
+                                },
+                                onDisconnectBle = { viewModel.disconnectBleDevice() },
+                                onSetThemeMode = { viewModel.setThemeMode(it) },
+                                onSetUnitSystem = { viewModel.setUnitSystem(it) },
+                                notificationsGranted = notificationsGranted,
+                                onToggleNotifications = { enabled ->
+                                    viewModel.setNotificationsEnabled(
+                                        enabled = enabled,
+                                        hasPermission = QoreNotificationHelper.hasNotificationPermission(context)
                                     )
-                                }
-                            },
-                            onInstallHealthConnect = { requestHealthPermissions() },
-                            onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
-                            onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
-                            onSelectSyncInterval = { viewModel.setSyncIntervalHours(it) },
-                            onRunBackgroundSyncNow = { viewModel.triggerBackgroundSyncNow() },
-                            onSelectSource = { viewModel.setSourceFilter(it) },
-                            onScanBle = { startBleScanWithPermissions() },
-                            onStopBleScan = { viewModel.stopBleScan() },
-                            onConnectBle = { viewModel.connectBleDevice(it) },
-                            onDisconnectBle = { viewModel.disconnectBleDevice() },
-                            onSetThemeMode = { viewModel.setThemeMode(it) },
-                            onSetUnitSystem = { viewModel.setUnitSystem(it) },
-                            notificationsGranted = notificationsGranted,
-                            onToggleNotifications = { enabled ->
-                                viewModel.setNotificationsEnabled(
-                                    enabled = enabled,
-                                    hasPermission = QoreNotificationHelper.hasNotificationPermission(context)
-                                )
-                            },
-                            onToggleNotifyGoal = { viewModel.setNotifyGoalReached(it) },
-                            onToggleNotifySync = { viewModel.setNotifyBackgroundSync(it) },
-                            onExportCsv = { csvExportLauncher.launch("qorepulse_export.csv") },
-                            onExportJson = { jsonExportLauncher.launch("qorepulse_export.json") },
-                            onClearArchive = { viewModel.clearLocalArchive() }
-                        )
+                                },
+                                onToggleNotifyGoal = { viewModel.setNotifyGoalReached(it) },
+                                onToggleNotifySync = { viewModel.setNotifyBackgroundSync(it) },
+                                onExportCsv = { csvExportLauncher.launch("qorepulse_export.csv") },
+                                onExportJson = { jsonExportLauncher.launch("qorepulse_export.json") },
+                                onClearArchive = { viewModel.clearLocalArchive() }
+                            )
+                        }
                     }
                 }
 

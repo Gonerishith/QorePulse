@@ -21,18 +21,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.NightsStay
-import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.WbTwilight
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -54,19 +44,15 @@ import com.example.data.model.RangeMode
 import com.example.data.model.SleepSummary
 import com.example.ui.SleepTabState
 import com.example.ui.components.AuroraHeaderWash
-import com.example.ui.components.MetricPillCard
 import com.example.ui.components.RangeControlHeader
-import com.example.ui.components.SegmentedSpectrumRing
 import com.example.ui.components.SleepBreakdownChartCard
 import com.example.ui.components.SleepHypnogramCard
+import com.example.ui.components.SleepRadialHeroSection
 import com.example.ui.components.SleepSessionDetailSheet
+import com.example.ui.components.SleepSessionTimerCard
 import com.example.ui.components.SpectrumBarChartCard
 import com.example.ui.theme.AccentSleep
 import com.example.ui.theme.QoreTheme
-import com.example.ui.theme.StageAwake
-import com.example.ui.theme.StageDeep
-import com.example.ui.theme.StageLight
-import com.example.ui.theme.StageRem
 
 @Composable
 fun SleepScreen(
@@ -78,13 +64,11 @@ fun SleepScreen(
     onShiftPeriod: (Boolean) -> Unit,
     onOpenCustomPicker: () -> Unit,
     onAdjustSleepGoal: (Int) -> Unit,
-    onSync: () -> Unit,
     onOpenDevices: () -> Unit
 ) {
     val c = QoreTheme.colors
     var selectedSession by remember { mutableStateOf<SleepSummary?>(null) }
     val latest = state.latest
-    val progress = latest?.let { (it.totalMinutes.toFloat() / sleepGoalMinutes.coerceAtLeast(60)).coerceIn(0f, 1f) }
     val delta = Formatters.computePercentDelta(
         state.avgDurationMinutes?.toDouble(),
         state.prevAvgDurationMinutes?.toDouble()
@@ -130,74 +114,17 @@ fun SleepScreen(
             }
 
             item {
-                Surface(
-                    color = c.card,
-                    shape = RoundedCornerShape(28.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        SegmentedSpectrumRing(
-                            progress = progress,
-                            centerValue = Formatters.formatDurationMinutes(latest?.totalMinutes),
-                            caption = latest?.let { Formatters.formatSourceName(it.sourcePackage) } ?: "No sleep logged",
-                            size = 180.dp,
-                            strokeWidth = 7.dp
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                        // Target sleep duration stepper
-                        Surface(
-                            color = c.canvas,
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, c.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                IconButton(
-                                    onClick = { onAdjustSleepGoal(-30) },
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(c.card)
-                                        .testTag("sleep_goal_dec")
-                                ) {
-                                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease sleep target", tint = c.ink)
-                                }
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = Formatters.formatDurationMinutes(sleepGoalMinutes),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = c.ink
-                                    )
-                                    Text(
-                                        text = "Nightly target",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.inkMuted
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onAdjustSleepGoal(30) },
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(c.activePill)
-                                        .testTag("sleep_goal_inc")
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Increase sleep target", tint = c.onActivePill)
-                                }
-                            }
-                        }
-                    }
-                }
+                SleepRadialHeroSection(
+                    sessions = state.sessions,
+                    sleepGoalMinutes = sleepGoalMinutes,
+                    onAdjustSleepGoal = onAdjustSleepGoal,
+                    onOpenSessionDetail = { selectedSession = it }
+                )
+            }
+
+            // Dedicated Sleep Session Stopwatch & Timer Card
+            item {
+                SleepSessionTimerCard(sleepGoalMinutes = sleepGoalMinutes)
             }
 
             // Sleep Stage Hypnogram
@@ -246,37 +173,19 @@ fun SleepScreen(
                                 color = c.ink
                             )
                             Text(
-                                text = "Connect Health Connect and grant Sleep read access so QorePulse can archive real sleep duration, efficiency, and stage breakdowns.",
+                                text = "Connect Health Connect and grant Sleep read access, then pull down from the top to sync real sleep duration, efficiency, and stage breakdowns.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.inkMuted
                             )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            OutlinedButton(
+                                onClick = onOpenDevices,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("sleep_empty_devices_btn")
                             ) {
-                                Button(
-                                    onClick = onSync,
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("sleep_empty_sync_btn")
-                                ) {
-                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Sync now")
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenDevices,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("sleep_empty_devices_btn")
-                                ) {
-                                    Text("Open Devices", color = c.ink)
-                                }
+                                Text("Open Devices & Settings", color = c.ink)
                             }
                         }
                     }

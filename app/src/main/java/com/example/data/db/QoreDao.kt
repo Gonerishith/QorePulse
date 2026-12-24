@@ -67,6 +67,16 @@ interface QoreDao {
     )
     fun observeSleepSessions(startIso: String, endIso: String, source: String?): Flow<List<SleepSessionEntity>>
 
+    @Query(
+        """
+        SELECT * FROM sleep_sessions
+        WHERE dateIso BETWEEN :startIso AND :endIso
+          AND (:source IS NULL OR sourcePackage = :source)
+        ORDER BY endEpochMillis DESC
+        """
+    )
+    suspend fun getSleepSessionsSnapshot(startIso: String, endIso: String, source: String?): List<SleepSessionEntity>
+
     @Query("SELECT * FROM sleep_stages WHERE sessionId IN (:sessionIds) ORDER BY startEpochMillis ASC")
     suspend fun getStagesForSessions(sessionIds: List<String>): List<SleepStageEntity>
 
@@ -106,6 +116,16 @@ interface QoreDao {
         endIso: String,
         source: String?
     ): Flow<List<VitalSampleEntity>>
+
+    @Query(
+        """
+        SELECT * FROM vital_samples
+        WHERE dateIso BETWEEN :startIso AND :endIso
+          AND (:source IS NULL OR sourcePackage = :source)
+        ORDER BY timestampMillis DESC
+        """
+    )
+    suspend fun getVitalsSnapshot(startIso: String, endIso: String, source: String?): List<VitalSampleEntity>
 
     @Query("SELECT * FROM vital_samples ORDER BY timestampMillis ASC")
     suspend fun getAllVitals(): List<VitalSampleEntity>

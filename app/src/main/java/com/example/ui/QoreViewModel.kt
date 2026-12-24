@@ -20,12 +20,19 @@ import com.example.data.model.DateRangeBounds
 import com.example.data.model.HealthConnectAvailability
 import com.example.data.model.HeartRate24hData
 import com.example.data.model.MetricSeriesPoint
+import com.example.data.model.PebbleCapabilityCatalog
+import com.example.data.model.PebbleCapabilitySnapshot
 import com.example.data.model.ProfileAnalyzer
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.RangeMode
+import com.example.data.model.ReadinessAnalyzer
+import com.example.data.model.ReadinessDashboardState
+import com.example.data.model.SleepStageBreakdown
 import com.example.data.model.SleepSummary
+import com.example.data.model.SportModeSummary
 import com.example.data.model.SyncResult
 import com.example.data.model.UnitSystem
+import com.example.data.model.VitalFocusSection
 import com.example.data.model.VitalSummary
 import com.example.data.model.VitalType
 import com.example.data.prefs.AppPreferences
@@ -33,6 +40,7 @@ import com.example.data.prefs.UserProfile
 import com.example.data.repository.ArchiveStats
 import com.example.data.repository.HealthRepository
 import com.example.ui.theme.ThemeMode
+import kotlin.math.roundToInt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +91,8 @@ data class ActivityTabState(
     val caloriesSeries: List<MetricSeriesPoint> = emptyList(),
     val distanceSeries: List<MetricSeriesPoint> = emptyList(),
     val rows: List<DailyActivityEntity> = emptyList(),
-    val workouts: List<WorkoutSessionEntity> = emptyList()
+    val workouts: List<WorkoutSessionEntity> = emptyList(),
+    val sportBreakdown: List<SportModeSummary> = emptyList()
 )
 
 data class SleepTabState(
@@ -91,17 +100,29 @@ data class SleepTabState(
     val latest: SleepSummary? = null,
     val avgDurationMinutes: Int? = null,
     val prevAvgDurationMinutes: Int? = null,
-    val durationSeries: List<MetricSeriesPoint> = emptyList()
+    val durationSeries: List<MetricSeriesPoint> = emptyList(),
+    val avgSleepScore: Int? = null,
+    val stageBreakdown: SleepStageBreakdown = SleepStageBreakdown(),
+    val avgOvernightHrBpm: Double? = null,
+    val avgOvernightSpO2: Double? = null,
+    val avgOvernightHrvMs: Double? = null,
+    val avgOvernightTempDeltaC: Double? = null,
+    val avgOvernightBodyTempC: Double? = null,
+    val avgOvernightRespRateBrpm: Double? = null,
+    val sleepDebtMinutes: Int? = null
 )
 
 data class VitalsTabState(
     val summaries: Map<VitalType, VitalSummary> = emptyMap(),
     val heartRateSamples: List<VitalSampleEntity> = emptyList(),
     val heartRate24h: HeartRate24hData = HeartRate24hData(LocalDate.now()),
+    val stressSeries: List<MetricSeriesPoint> = emptyList(),
     val restingHrSeries: List<MetricSeriesPoint> = emptyList(),
     val hrvSeries: List<MetricSeriesPoint> = emptyList(),
     val spo2Series: List<MetricSeriesPoint> = emptyList(),
-    val tempSeries: List<MetricSeriesPoint> = emptyList()
+    val tempSeries: List<MetricSeriesPoint> = emptyList(),
+    val respiratorySeries: List<MetricSeriesPoint> = emptyList(),
+    val vo2MaxSeries: List<MetricSeriesPoint> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -151,6 +172,9 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _selectedTab = MutableStateFlow(AppTab.HOME)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    private val _vitalsFocusSection = MutableStateFlow<VitalFocusSection?>(null)
+    val vitalsFocusSection: StateFlow<VitalFocusSection?> = _vitalsFocusSection.asStateFlow()
 
     private val _rangeMode = MutableStateFlow(RangeMode.WEEK)
     val rangeMode: StateFlow<RangeMode> = _rangeMode.asStateFlow()
@@ -275,9 +299,10 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             combine(
                 repo.observeActivities(bounds, src),
                 repo.observeActivities(prevBounds, src),
-                repo.observeWorkouts(bounds, src)
-            ) { rows, prevRows, workouts ->
-                val totals = HealthRepository.aggregateActivityTotals(rows)
+                repo.observeWorkouts(bounds, src),
+                repo.observeVitals(bounds, src)
+            ) { rows, prevRows, workouts, vitals ->
+                val totals = HealthRepository.aggregateActivityTotals(rows, workouts, vitals)
                 val byDateSteps = rows.groupBy { it.dateIso }
                     .mapNotNull { (dateIso, list) ->
                         list.mapNotNull { it.steps }.maxOrNull()?.let { dateIso to it }
@@ -294,10 +319,11 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     totalWorkoutMinutes = workouts.sumOf { it.durationMinutes },
                     totalWorkoutCaloriesKcal = if (workoutCalValues.isNotEmpty()) workoutCalValues.sum() else null,
                     stepsSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.steps?.toDouble() },
-                    caloriesSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.activeCaloriesKcal ?: it.totalCaloriesKcal },
+                    caloriesSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.activeCaloriesKcal },
                     distanceSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.distanceMeters },
                     rows = rows.sortedByDescending { it.dateIso },
-                    workouts = workouts
+                    workouts = workouts,
+                    sportBreakdown = HealthRepository.computeSportsBreakdown(workouts)
                 )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ActivityTabState())
@@ -308,10 +334,18 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     ) { mode, bounds, src -> Triple(mode, bounds, src) }
         .flatMapLatest { (mode, bounds, src) ->
             val prevBounds = HealthRepository.previousBounds(mode, bounds)
+            val extendedVitalsBounds = DateRangeBounds(bounds.start.minusDays(1), bounds.end)
             combine(
                 repo.observeSleepSummaries(bounds, src),
-                repo.observeSleepSummaries(prevBounds, src)
-            ) { sessions, prevSessions ->
+                repo.observeSleepSummaries(prevBounds, src),
+                repo.observeVitals(extendedVitalsBounds, src),
+                preferences
+            ) { rawSessions, prevSessions, vitals, prefs ->
+                val sessions = HealthRepository.enrichSleepSummaries(
+                    sessions = rawSessions,
+                    vitalSamples = vitals,
+                    sleepGoalMinutes = prefs.sleepGoalMinutes
+                )
                 val avg = if (sessions.isNotEmpty()) sessions.map { it.totalMinutes }.average().toInt() else null
                 val prevAvg = if (prevSessions.isNotEmpty()) prevSessions.map { it.totalMinutes }.average().toInt() else null
                 val byDate = sessions.groupBy { it.dateIso }
@@ -337,12 +371,32 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                         )
                     }
                 }
+                val scores = sessions.mapNotNull { it.sleepScore }
+                val hrVals = sessions.mapNotNull { it.overnightVitals?.avgHeartRateBpm }
+                val spo2Vals = sessions.mapNotNull { it.overnightVitals?.avgSpO2Percent }
+                val hrvVals = sessions.mapNotNull { it.overnightVitals?.avgHrvMs }
+                val skinTempVals = sessions.mapNotNull { it.overnightVitals?.avgSkinTempDeltaCelsius }
+                val bodyTempVals = sessions.mapNotNull { it.overnightVitals?.avgBodyTempCelsius }
+                val respVals = sessions.mapNotNull { it.overnightVitals?.avgRespiratoryRateBrpm }
+                val debtMin = if (sessions.isNotEmpty()) {
+                    sessions.sumOf { (prefs.sleepGoalMinutes - it.totalMinutes).coerceAtLeast(0) }
+                } else null
+
                 SleepTabState(
                     sessions = sessions,
                     latest = sessions.firstOrNull(),
                     avgDurationMinutes = avg,
                     prevAvgDurationMinutes = prevAvg,
-                    durationSeries = series
+                    durationSeries = series,
+                    avgSleepScore = if (scores.isNotEmpty()) scores.average().roundToInt() else null,
+                    stageBreakdown = HealthRepository.computeSleepBreakdown(sessions),
+                    avgOvernightHrBpm = if (hrVals.isNotEmpty()) hrVals.average() else null,
+                    avgOvernightSpO2 = if (spo2Vals.isNotEmpty()) spo2Vals.average() else null,
+                    avgOvernightHrvMs = if (hrvVals.isNotEmpty()) hrvVals.average() else null,
+                    avgOvernightTempDeltaC = if (skinTempVals.isNotEmpty()) skinTempVals.average() else null,
+                    avgOvernightBodyTempC = if (bodyTempVals.isNotEmpty()) bodyTempVals.average() else null,
+                    avgOvernightRespRateBrpm = if (respVals.isNotEmpty()) respVals.average() else null,
+                    sleepDebtMinutes = debtMin
                 )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SleepTabState())
@@ -368,6 +422,44 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                         }
                 val hrSamples = samples.filter { it.metricType == VitalType.HEART_RATE.name }
                 val rhrSamples = samples.filter { it.metricType == VitalType.RESTING_HR.name }
+                val avgHrv = summaries[VitalType.HRV_RMSSD]?.avgValue
+                val avgRhr = summaries[VitalType.RESTING_HR]?.avgValue
+                val hrvByDay = samples.filter { it.metricType == VitalType.HRV_RMSSD.name }.groupBy { it.dateIso }
+                val rhrByDay = rhrSamples.groupBy { it.dateIso }
+                val dayCount = java.time.temporal.ChronoUnit.DAYS.between(bounds.start, bounds.end).toInt()
+                val stressSeries = if (dayCount in 0..13) {
+                    (0..dayCount).map { offset ->
+                        val d = bounds.start.plusDays(offset.toLong())
+                        val iso = d.toString()
+                        val dayHrv = hrvByDay[iso]?.map { it.value }?.average()
+                        val dayRhr = rhrByDay[iso]?.map { it.value }?.average()
+                        val score = ReadinessAnalyzer.computeDailyStressScore(dayHrv, avgHrv, dayRhr, avgRhr)
+                        MetricSeriesPoint(
+                            key = "stress_$iso",
+                            label = d.dayOfWeek.getDisplayName(
+                                java.time.format.TextStyle.NARROW,
+                                java.util.Locale.getDefault()
+                            ),
+                            subLabel = iso,
+                            value = score?.toDouble(),
+                            date = d
+                        )
+                    }
+                } else {
+                    (hrvByDay.keys + rhrByDay.keys).toSortedSet().mapNotNull { iso ->
+                        val dayHrv = hrvByDay[iso]?.map { it.value }?.average()
+                        val dayRhr = rhrByDay[iso]?.map { it.value }?.average()
+                        val score = ReadinessAnalyzer.computeDailyStressScore(dayHrv, avgHrv, dayRhr, avgRhr)
+                        score?.let {
+                            MetricSeriesPoint(
+                                key = "stress_$iso",
+                                label = iso.takeLast(2),
+                                subLabel = iso,
+                                value = it.toDouble()
+                            )
+                        }
+                    }
+                }
                 VitalsTabState(
                     summaries = summaries,
                     heartRateSamples = hrSamples,
@@ -376,13 +468,78 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                         restingHrSamples = rhrSamples,
                         preferredDate = bounds.end
                     ),
+                    stressSeries = stressSeries,
                     restingHrSeries = toSeries(VitalType.RESTING_HR),
                     hrvSeries = toSeries(VitalType.HRV_RMSSD),
                     spo2Series = toSeries(VitalType.SPO2),
-                    tempSeries = toSeries(VitalType.BODY_TEMP).ifEmpty { toSeries(VitalType.SKIN_TEMP_DELTA) }
+                    tempSeries = toSeries(VitalType.BODY_TEMP).ifEmpty { toSeries(VitalType.SKIN_TEMP_DELTA) },
+                    respiratorySeries = toSeries(VitalType.RESPIRATORY_RATE),
+                    vo2MaxSeries = toSeries(VitalType.VO2_MAX)
                 )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VitalsTabState())
+
+    // ── Reactive Readiness & Bento Grid State (14-day rolling window) ─────────
+    val readinessState: StateFlow<ReadinessDashboardState> = selectedSourceFlow.flatMapLatest { src ->
+        val today = LocalDate.now()
+        val window14d = DateRangeBounds(today.minusDays(13), today)
+        val dataFlow = combine(
+            repo.observeActivities(window14d, src),
+            repo.observeSleepSummaries(window14d, src),
+            repo.observeVitals(window14d, src),
+            repo.observeWorkouts(window14d, src)
+        ) { acts, sleeps, vitals, workouts ->
+            arrayOf(acts, sleeps, vitals, workouts)
+        }
+        combine(preferences, profileMetrics, dataFlow) { prefs, metrics, arr ->
+            @Suppress("UNCHECKED_CAST")
+            val acts = arr[0] as List<DailyActivityEntity>
+            @Suppress("UNCHECKED_CAST")
+            val rawSleeps = arr[1] as List<SleepSummary>
+            @Suppress("UNCHECKED_CAST")
+            val vitals = arr[2] as List<VitalSampleEntity>
+            @Suppress("UNCHECKED_CAST")
+            val workouts = arr[3] as List<WorkoutSessionEntity>
+            val enrichedSleeps = HealthRepository.enrichSleepSummaries(rawSleeps, vitals, prefs.sleepGoalMinutes)
+            ReadinessAnalyzer.compute(
+                today = today,
+                profile = prefs.profile,
+                profileMetrics = metrics,
+                stepGoal = prefs.stepGoal,
+                sleepGoalMinutes = prefs.sleepGoalMinutes,
+                recentActivities = acts,
+                recentSleeps = enrichedSleeps,
+                recentVitals = vitals,
+                recentWorkouts = workouts
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ReadinessDashboardState())
+
+    // ── Unified Pebble Qore 2 / Halo Capability Status ────────────────────────
+    val capabilitySnapshot: StateFlow<PebbleCapabilitySnapshot> = combine(
+        _permissionState,
+        activityTabState,
+        sleepTabState,
+        vitalsTabState,
+        readinessState,
+        bleState
+    ) { arr ->
+        val perm = arr[0] as HealthPermissionState
+        val act = arr[1] as ActivityTabState
+        val sleep = arr[2] as SleepTabState
+        val vitals = arr[3] as VitalsTabState
+        val readiness = arr[4] as ReadinessDashboardState
+        val ble = arr[5] as BleUiState
+        PebbleCapabilityCatalog.evaluate(
+            missingPermissionLabels = perm.missingForegroundLabels.toSet(),
+            activityTotals = act.totals,
+            latestSleep = sleep.latest,
+            vitalSummaries = vitals.summaries,
+            readiness = readiness,
+            workoutCount = act.workouts.size,
+            bleConnected = ble.connectionStatus == com.example.data.ble.BleConnectionStatus.CONNECTED
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PebbleCapabilitySnapshot())
 
     init {
         refreshHealthConnectStatus()
@@ -390,6 +547,15 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
+    }
+
+    fun navigateToVitalSection(section: VitalFocusSection) {
+        _vitalsFocusSection.value = section
+        _selectedTab.value = AppTab.VITALS
+    }
+
+    fun clearVitalFocusSection() {
+        _vitalsFocusSection.value = null
     }
 
     fun selectRangeMode(mode: RangeMode) {
@@ -516,14 +682,18 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         if (_isSyncing.value) return
         viewModelScope.launch {
             _isSyncing.value = true
-            val result = repo.syncFromHealthConnect(daysBack, originLabel)
-            _lastSyncResult.value = result
-            val state = repo.healthConnect.getPermissionState()
-            _permissionState.value = state
-            _hcAvailability.value = state.availability
-            _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
-            _isSyncing.value = false
-            _snackbarEvents.emit(result.message)
+            try {
+                val result = repo.syncFromHealthConnect(daysBack, originLabel)
+                _lastSyncResult.value = result
+                val state = repo.healthConnect.getPermissionState()
+                _permissionState.value = state
+                _hcAvailability.value = state.availability
+                _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
+                com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
+                _snackbarEvents.emit(result.message)
+            } finally {
+                _isSyncing.value = false
+            }
         }
     }
 
@@ -640,6 +810,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 unitSystem = unitSystem
             )
             _isEditingProfile.value = false
+            com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
             if (isFirstTimeOnboarding) {
                 _autoSyncPromptEvent.emit(Unit)
             } else {
@@ -656,19 +827,31 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setUnitSystem(unitSystem: UnitSystem) {
-        viewModelScope.launch { prefsRepo.setUnitSystem(unitSystem) }
+        viewModelScope.launch {
+            prefsRepo.setUnitSystem(unitSystem)
+            com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
+        }
     }
 
     fun setSourceFilter(packageName: String?) {
-        viewModelScope.launch { prefsRepo.setSelectedSource(packageName) }
+        viewModelScope.launch {
+            prefsRepo.setSelectedSource(packageName)
+            com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
+        }
     }
 
     fun adjustStepGoal(delta: Int) {
-        viewModelScope.launch { prefsRepo.setStepGoal(preferences.value.stepGoal + delta) }
+        viewModelScope.launch {
+            prefsRepo.setStepGoal(preferences.value.stepGoal + delta)
+            com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
+        }
     }
 
     fun adjustSleepGoal(deltaMinutes: Int) {
-        viewModelScope.launch { prefsRepo.setSleepGoalMinutes(preferences.value.sleepGoalMinutes + deltaMinutes) }
+        viewModelScope.launch {
+            prefsRepo.setSleepGoalMinutes(preferences.value.sleepGoalMinutes + deltaMinutes)
+            com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
+        }
     }
 
     fun exportCsv(uri: Uri) {
@@ -690,14 +873,17 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     fun clearLocalArchive() {
         viewModelScope.launch {
             repo.clearAllHealthArchive()
+            com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
             _snackbarEvents.emit("Local health archive cleared.")
         }
     }
 
     // BLE actions
+    fun refreshKnownBleDevices() = bleRepo.refreshKnownDevices()
     fun startBleScan() = bleRepo.startScan()
     fun stopBleScan() = bleRepo.stopScan()
     fun connectBleDevice(device: ScannedBleDevice) = bleRepo.connectTo(device)
+    fun connectBleByAddress(address: String) = bleRepo.connectByAddress(address)
     fun disconnectBleDevice() = bleRepo.disconnect()
 
     override fun onCleared() {

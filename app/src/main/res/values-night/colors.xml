@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- QorePulse Home Widget Palette (Dark) -->
+    <color name="widget_card_bg">#FF141821</color>
+    <color name="widget_tile_bg">#FF1D2330</color>
+    <color name="widget_border">#FF252C3B</color>
+    <color name="widget_track_bg">#FF1E2533</color>
+    <color name="widget_pill_bg">#FF142D42</color>
+    <color name="widget_ink">#FFF3F5F8</color>
+    <color name="widget_ink_muted">#FF94A0B4</color>
+</resources>

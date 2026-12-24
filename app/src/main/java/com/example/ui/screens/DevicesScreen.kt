@@ -35,7 +35,10 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Schedule
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -58,10 +62,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.widget.DailySummaryWidgetProvider
+import com.example.widget.SleepVitalsWidgetProvider
+import com.example.widget.StepsWidgetProvider
 import com.example.data.ble.BleConnectionStatus
 import com.example.data.ble.BleUiState
 import com.example.data.ble.ScannedBleDevice
@@ -105,11 +113,12 @@ fun DevicesScreen(
     onSync: () -> Unit,
     onToggleBackgroundSync: (Boolean) -> Unit,
     onSelectSyncInterval: (Int) -> Unit,
-    onRunBackgroundSyncNow: () -> Unit,
     onSelectSource: (String?) -> Unit,
     onScanBle: () -> Unit,
     onStopBleScan: () -> Unit,
+    onRefreshBleKnown: () -> Unit,
     onConnectBle: (ScannedBleDevice) -> Unit,
+    onConnectBleByAddress: (String) -> Unit,
     onDisconnectBle: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetUnitSystem: (UnitSystem) -> Unit,
@@ -123,6 +132,8 @@ fun DevicesScreen(
 ) {
     val c = QoreTheme.colors
     var showClearDialog by remember { mutableStateOf(false) }
+    var hideUnnamedBle by remember { mutableStateOf(true) }
+    var manualMacInput by remember { mutableStateOf("") }
 
     Box(
         modifier = Modifier
@@ -141,12 +152,12 @@ fun DevicesScreen(
             item {
                 Column {
                     Text(
-                        text = "Devices",
+                        text = "Devices & Settings",
                         style = MaterialTheme.typography.headlineLarge,
                         color = c.ink
                     )
                     Text(
-                        text = "Profile, Health Connect, Pebble Qore 2 BLE & backups",
+                        text = "Profile, Health Connect, Pebble Qore 2 BLE & settings",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkMuted
                     )
@@ -267,52 +278,28 @@ fun DevicesScreen(
                         }
 
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            if (hcAvailability != HealthConnectAvailability.AVAILABLE) {
-                                Button(
-                                    onClick = onInstallHealthConnect,
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("devices_install_hc_btn")
-                                ) {
-                                    Text("Install / Update")
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = onRequestHealthPermissions,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("devices_permissions_btn")
-                                ) {
-                                    Text("Permissions", color = c.ink)
-                                }
-                                Button(
-                                    onClick = onSync,
-                                    enabled = !isSyncing,
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("devices_sync_btn")
-                                ) {
-                                    if (isSyncing) {
-                                        CircularProgressIndicator(
-                                            color = c.onActivePill,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    } else {
-                                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Sync now")
-                                    }
-                                }
+                        if (hcAvailability != HealthConnectAvailability.AVAILABLE) {
+                            Button(
+                                onClick = onInstallHealthConnect,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("devices_install_hc_btn")
+                            ) {
+                                Text("Install / Update")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onRequestHealthPermissions,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("devices_permissions_btn")
+                            ) {
+                                Text("Manage Permissions", color = c.ink)
                             }
                         }
 
@@ -441,31 +428,15 @@ fun DevicesScreen(
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val lastBgText = preferences.lastBackgroundSyncMillis?.let {
-                                        val f = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
-                                        "Last bg sync: ${f.format(Date(it))}"
-                                    } ?: "No background run yet"
-                                    Text(
-                                        text = lastBgText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = c.inkMuted
-                                    )
-                                    TextButton(
-                                        onClick = onRunBackgroundSyncNow,
-                                        modifier = Modifier.testTag("devices_run_bg_sync_btn")
-                                    ) {
-                                        Text(
-                                            text = "Queue run",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                            color = AccentSteps
-                                        )
-                                    }
-                                }
+                                val lastBgText = preferences.lastBackgroundSyncMillis?.let {
+                                    val f = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+                                    "Last background sync: ${f.format(Date(it))}"
+                                } ?: "No background run yet"
+                                Text(
+                                    text = lastBgText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkMuted
+                                )
                             }
                         }
 
@@ -698,23 +669,49 @@ fun DevicesScreen(
                             }
                         }
 
-                        // Nearby scanned devices list
-                        if (bleState.scannedDevices.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(14.dp))
+                        // Connected & Paired devices (finds PBL Qore 2 even while connected to the official app)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "Nearby devices",
+                                text = "Connected & Paired (${bleState.knownDevices.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = c.ink
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            bleState.scannedDevices.take(10).forEach { device ->
+                            TextButton(
+                                onClick = onRefreshBleKnown,
+                                modifier = Modifier.testTag("ble_refresh_known_btn")
+                            ) {
+                                Text(
+                                    text = "Refresh",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                    color = AccentSteps
+                                )
+                            }
+                        }
+                        if (bleState.knownDevices.isEmpty()) {
+                            Text(
+                                text = "Tap Refresh after granting Bluetooth permission to list devices already connected or paired to your phone.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.inkMuted
+                            )
+                        } else {
+                            bleState.knownDevices.forEach { device ->
                                 Surface(
-                                    color = if (device.isLikelyPebble) c.emeraldBg else c.ghostTrack.copy(alpha = 0.5f),
+                                    color = when {
+                                        device.isLikelyPebble -> c.emeraldBg
+                                        device.isConnectedToSystem -> c.stepsBg
+                                        else -> c.ghostTrack.copy(alpha = 0.5f)
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
                                         .clip(RoundedCornerShape(14.dp))
+                                        .testTag("ble_known_${device.address}")
                                         .clickable { onConnectBle(device) }
                                 ) {
                                     Row(
@@ -734,13 +731,130 @@ fun DevicesScreen(
                                                 color = c.inkMuted
                                             )
                                         }
-                                        Text(
-                                            text = "${device.rssi} dBm",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.inkMuted
-                                        )
+                                        Surface(
+                                            color = if (device.isConnectedToSystem) AccentEmerald.copy(alpha = 0.18f) else c.card,
+                                            shape = RoundedCornerShape(999.dp)
+                                        ) {
+                                            Text(
+                                                text = device.sourceLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (device.isConnectedToSystem) AccentEmerald else c.inkMuted,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
                                     }
                                 }
+                            }
+                        }
+
+                        // Nearby scanned devices list
+                        if (bleState.scannedDevices.isNotEmpty()) {
+                            val filteredNearby = if (hideUnnamedBle) {
+                                bleState.scannedDevices.filter {
+                                    it.name != "Unnamed BLE Device" || it.isLikelyPebble
+                                }
+                            } else {
+                                bleState.scannedDevices
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Nearby advertising (${filteredNearby.size}/${bleState.scannedDevices.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = c.ink
+                                )
+                                FilterChip(
+                                    selected = hideUnnamedBle,
+                                    onClick = { hideUnnamedBle = !hideUnnamedBle },
+                                    label = { Text("Hide unnamed") },
+                                    modifier = Modifier.testTag("ble_hide_unnamed_chip")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (filteredNearby.isEmpty()) {
+                                Text(
+                                    text = "Only unnamed beacons are advertising right now. Toggle 'Hide unnamed' off to inspect them, or check Connected & Paired above.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkMuted
+                                )
+                            } else {
+                                filteredNearby.take(10).forEach { device ->
+                                    Surface(
+                                        color = if (device.isLikelyPebble) c.emeraldBg else c.ghostTrack.copy(alpha = 0.5f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 3.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { onConnectBle(device) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = device.name + if (device.isLikelyPebble) " ★" else "",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = c.ink
+                                                )
+                                                Text(
+                                                    text = device.address,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = c.inkMuted
+                                                )
+                                            }
+                                            Text(
+                                                text = "${device.rssi} dBm",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = c.inkMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Direct MAC connect fallback
+                        Spacer(modifier = Modifier.height(14.dp))
+                        HorizontalDivider(color = c.outline.copy(alpha = 0.5f))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Connect directly by MAC address",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = c.ink
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = manualMacInput,
+                                onValueChange = { manualMacInput = it.uppercase() },
+                                placeholder = { Text("8B:8D:3B:BF:0C:38") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ble_manual_mac_input")
+                            )
+                            Button(
+                                onClick = { onConnectBleByAddress(manualMacInput) },
+                                enabled = manualMacInput.trim().length >= 17,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("ble_manual_mac_connect_btn")
+                            ) {
+                                Text("Connect")
                             }
                         }
 
@@ -754,7 +868,7 @@ fun DevicesScreen(
                                 Icon(Icons.Rounded.Info, contentDescription = null, tint = c.inkMuted, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Pebble Qore 2 (PFB21) has no public BLE SDK. Standard profiles (0x180F Battery, 0x180A Device Info, 0x180D HR) are read directly when exposed; historical steps, sleep, HRV, SpO₂ and temp sync reliably through Health Connect.",
+                                    text = "While PBL Qore 2 is connected to the official app it stops advertising, so it won't appear in Nearby scans — use Connected & Paired or paste its MAC address. Because Pebble Qore 2 (PFB21) has no public BLE SDK, historical steps, sleep, HRV, SpO₂ & temp sync reliably via Health Connect.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = c.inkMuted
                                 )
@@ -883,8 +997,15 @@ fun DevicesScreen(
                 }
             }
 
-            // ── Appearance & Units ────────────────────────────────────────────
+            // ── Home Screen Widgets ───────────────────────────────────────────
             item {
+                val context = LocalContext.current
+                val widgetManager = remember(context) { AppWidgetManager.getInstance(context) }
+                val canPin = remember(widgetManager) {
+                    widgetManager?.isRequestPinAppWidgetSupported == true
+                }
+                var pinFeedback by remember { mutableStateOf<String?>(null) }
+
                 Surface(
                     color = c.card,
                     shape = RoundedCornerShape(26.dp),
@@ -892,12 +1013,122 @@ fun DevicesScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentSteps.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Widgets,
+                                    contentDescription = null,
+                                    tint = AccentSteps,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Home Screen Widgets",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = c.ink
+                                )
+                                Text(
+                                    text = if (canPin) "Tap Add to pin a widget to your launcher"
+                                    else "Long-press your home screen and choose Widgets → QorePulse",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkMuted
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        val widgetEntries = listOf(
+                            Triple("Steps & Goal (2×2)", "Steps, goal progress bar, kcal & distance", StepsWidgetProvider::class.java),
+                            Triple("Daily Summary (4×2)", "Steps, Sleep, Rest HR, and HRV · SpO₂ grid", DailySummaryWidgetProvider::class.java),
+                            Triple("Sleep & Vitals (4×1)", "Compact latest sleep + heart metrics bar", SleepVitalsWidgetProvider::class.java)
+                        )
+                        widgetEntries.forEachIndexed { idx, (title, desc, providerCls) ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    color = c.outline.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                    Text(desc, style = MaterialTheme.typography.bodySmall, color = c.inkMuted)
+                                }
+                                if (canPin) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val ok = runCatching {
+                                                widgetManager?.requestPinAppWidget(
+                                                    ComponentName(context, providerCls),
+                                                    null,
+                                                    null
+                                                ) == true
+                                            }.getOrDefault(false)
+                                            pinFeedback = if (ok) {
+                                                "Launcher prompt opened for $title."
+                                            } else {
+                                                "Long-press your home screen to add $title."
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("pin_widget_${idx}")
+                                    ) {
+                                        Text("Add", color = c.ink)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!pinFeedback.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = pinFeedback!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentEmerald
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ── Settings (Appearance, Units & Manual Sync) ────────────────────
+            item {
+                Surface(
+                    color = c.card,
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_section_card")
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "Appearance & Units",
+                            text = "Settings",
                             style = MaterialTheme.typography.titleMedium,
                             color = c.ink
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Theme, units & manual Health Connect sync",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.inkMuted
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
                         Text("Theme", style = MaterialTheme.typography.labelMedium, color = c.inkMuted)
                         Spacer(modifier = Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -908,7 +1139,7 @@ fun DevicesScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(44.dp)
+                                        .height(48.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .testTag("theme_${mode.name.lowercase()}")
                                         .clickable { onSetThemeMode(mode) }
@@ -934,7 +1165,7 @@ fun DevicesScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(44.dp)
+                                        .height(48.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .testTag("unit_${unit.name.lowercase()}")
                                         .clickable { onSetUnitSystem(unit) }
@@ -947,6 +1178,49 @@ fun DevicesScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(color = c.outline.copy(alpha = 0.55f))
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text("Health Connect Sync", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                        val syncMetaText = preferences.lastSyncMillis?.let { ts ->
+                            val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+                            "Last synced ${fmt.format(Date(ts))} · Pull down anywhere to refresh"
+                        } ?: "Pull down from the top on any screen or tap below to sync"
+                        Text(
+                            text = syncMetaText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.inkMuted
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onSync,
+                            enabled = !isSyncing,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = c.activePill,
+                                contentColor = c.onActivePill
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_sync_btn")
+                        ) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(
+                                    color = c.onActivePill,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Syncing Health Connect…")
+                            } else {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sync Health Connect")
                             }
                         }
                     }

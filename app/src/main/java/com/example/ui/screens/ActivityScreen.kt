@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,11 +32,8 @@ import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Route
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Whatshot
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,31 +60,33 @@ import com.example.data.model.DateRangeBounds
 import com.example.data.model.Formatters
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.RangeMode
+import com.example.data.model.ReadinessDashboardState
 import com.example.data.model.UnitSystem
+import com.example.data.model.VitalFocusSection
 import com.example.ui.ActivityTabState
+import com.example.ui.components.ActivityChartMetric
+import com.example.ui.components.ActivityMetricSwitcher
+import com.example.ui.components.ActivityReadinessDashboard
 import com.example.ui.components.AuroraHeaderWash
 import com.example.ui.components.DailyActivityDetailSheet
 import com.example.ui.components.MetricPillCard
 import com.example.ui.components.RangeControlHeader
 import com.example.ui.components.SegmentedSpectrumRing
 import com.example.ui.components.SpectrumBarChartCard
+import com.example.ui.components.TrainingLoadDetailSheet
 import com.example.ui.components.workoutIconFor
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentHeart
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
+import kotlinx.coroutines.launch
 import java.util.Locale
-
-private enum class ActivityChartMetric(val label: String) {
-    STEPS("Steps"),
-    CALORIES("Calories"),
-    DISTANCE("Distance")
-}
 
 @Composable
 fun ActivityScreen(
     state: ActivityTabState,
+    readinessState: ReadinessDashboardState,
     profileMetrics: ProfileMetrics,
     rangeMode: RangeMode,
     bounds: DateRangeBounds,
@@ -96,12 +97,20 @@ fun ActivityScreen(
     onOpenCustomPicker: () -> Unit,
     onAdjustGoal: (Int) -> Unit,
     onWorkoutClick: (WorkoutSessionEntity) -> Unit,
-    onSync: () -> Unit,
-    onOpenDevices: () -> Unit
+    onOpenDevices: () -> Unit,
+    onNavigateToSleep: () -> Unit,
+    onEditProfile: () -> Unit,
+    onNavigateToVitalSection: (VitalFocusSection) -> Unit
 ) {
     val c = QoreTheme.colors
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var selectedMetric by remember { mutableStateOf(ActivityChartMetric.STEPS) }
     var selectedDailyRow by remember { mutableStateOf<DailyActivityEntity?>(null) }
+    var showTrainingLoadSheet by remember { mutableStateOf(false) }
+
+    val chartItemIndex = 4
+    val workoutsHeaderIndex = if (state.rows.isEmpty()) 8 else 7
 
     val targetTotal = when (rangeMode) {
         RangeMode.DAY -> stepGoal.toLong()
@@ -113,8 +122,8 @@ fun ActivityScreen(
         state.prevTotals.steps?.toDouble()
     )
     val calorieDelta = Formatters.computePercentDelta(
-        state.totals.activeCaloriesKcal ?: state.totals.totalCaloriesKcal,
-        state.prevTotals.activeCaloriesKcal ?: state.prevTotals.totalCaloriesKcal
+        state.totals.activeCaloriesKcal,
+        state.prevTotals.activeCaloriesKcal
     )
     val distanceDelta = Formatters.computePercentDelta(
         state.totals.distanceMeters,
@@ -129,6 +138,7 @@ fun ActivityScreen(
         AuroraHeaderWash()
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -148,6 +158,25 @@ fun ActivityScreen(
                         color = c.inkMuted
                     )
                 }
+            }
+
+            // Reference Readiness Gauge + 2x4 Bento Grid
+            item {
+                ActivityReadinessDashboard(
+                    state = readinessState,
+                    unitSystem = unitSystem,
+                    onClickSleep = onNavigateToSleep,
+                    onClickBasics = onEditProfile,
+                    onClickStress = { onNavigateToVitalSection(VitalFocusSection.STRESS) },
+                    onClickTrainingLoad = { showTrainingLoadSheet = true },
+                    onClickHrv = { onNavigateToVitalSection(VitalFocusSection.HRV) },
+                    onClickHeartRate = { onNavigateToVitalSection(VitalFocusSection.HEART_RATE) },
+                    onClickVitals = { onNavigateToVitalSection(VitalFocusSection.VITALS) },
+                    onClickActiveEnergy = {
+                        selectedMetric = ActivityChartMetric.ACTIVE_CALORIES
+                        scope.launch { listState.animateScrollToItem(chartItemIndex) }
+                    }
+                )
             }
 
             item {
@@ -292,86 +321,58 @@ fun ActivityScreen(
                 }
             }
 
-            // Signature rounded spectrum bar chart with single-chart metric switcher
+            // Signature rounded spectrum bar chart with embedded Steps / Active Calories / Distance switcher
             item {
                 val activeDelta = when (selectedMetric) {
                     ActivityChartMetric.STEPS -> stepDelta
-                    ActivityChartMetric.CALORIES -> calorieDelta
+                    ActivityChartMetric.ACTIVE_CALORIES -> calorieDelta
                     ActivityChartMetric.DISTANCE -> distanceDelta
                 }
                 val activeDeltaLabel = Formatters.formatDeltaPill(activeDelta)?.let {
                     if ((activeDelta ?: 0.0) >= 0.0) "↗ $it vs prev" else "↘ $it vs prev"
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        color = c.card,
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            ActivityChartMetric.entries.forEach { metric ->
-                                val active = selectedMetric == metric
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(44.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (active) c.activePill else c.canvas.copy(alpha = 0f))
-                                        .testTag("activity_metric_${metric.name.lowercase()}")
-                                        .clickable { selectedMetric = metric }
-                                ) {
-                                    Text(
-                                        text = metric.label,
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                        ),
-                                        color = if (active) c.onActivePill else c.inkMuted
-                                    )
-                                }
-                            }
-                        }
+                val (headlineValue, points, emptyHint) = when (selectedMetric) {
+                    ActivityChartMetric.STEPS -> Triple(
+                        Formatters.formatSteps(state.totals.steps),
+                        state.stepsSeries,
+                        "No step records synced for this range"
+                    )
+                    ActivityChartMetric.ACTIVE_CALORIES -> Triple(
+                        Formatters.formatInt(state.totals.activeCaloriesKcal, " kcal"),
+                        state.caloriesSeries,
+                        "No active calorie records synced for this range"
+                    )
+                    ActivityChartMetric.DISTANCE -> Triple(
+                        Formatters.formatDistance(state.totals.distanceMeters, unitSystem),
+                        state.distanceSeries,
+                        "No distance records synced for this range"
+                    )
+                }
+                val formatter: (Double) -> String = when (selectedMetric) {
+                    ActivityChartMetric.STEPS,
+                    ActivityChartMetric.ACTIVE_CALORIES -> { v ->
+                        if (v >= 1000) String.format(Locale.getDefault(), "%.1fk", v / 1000) else "${v.toInt()}"
                     }
-
-                    when (selectedMetric) {
-                        ActivityChartMetric.STEPS -> SpectrumBarChartCard(
-                            title = "Steps trend",
-                            headlineValue = Formatters.formatSteps(state.totals.steps),
-                            deltaBadge = activeDeltaLabel,
-                            deltaPositive = (activeDelta ?: 0.0) >= 0.0,
-                            points = state.stepsSeries,
-                            valueFormatter = { v -> if (v >= 1000) String.format(Locale.getDefault(), "%.1fk", v / 1000) else "${v.toInt()}" },
-                            emptyHint = "No step records synced for this range"
-                        )
-                        ActivityChartMetric.CALORIES -> SpectrumBarChartCard(
-                            title = "Calories trend",
-                            headlineValue = Formatters.formatInt(
-                                state.totals.activeCaloriesKcal ?: state.totals.totalCaloriesKcal,
-                                " kcal"
-                            ),
-                            deltaBadge = activeDeltaLabel,
-                            deltaPositive = (activeDelta ?: 0.0) >= 0.0,
-                            points = state.caloriesSeries,
-                            valueFormatter = { v -> if (v >= 1000) String.format(Locale.getDefault(), "%.1fk", v / 1000) else "${v.toInt()}" },
-                            emptyHint = "No calorie records synced for this range"
-                        )
-                        ActivityChartMetric.DISTANCE -> SpectrumBarChartCard(
-                            title = "Distance trend",
-                            headlineValue = Formatters.formatDistance(state.totals.distanceMeters, unitSystem),
-                            deltaBadge = activeDeltaLabel,
-                            deltaPositive = (activeDelta ?: 0.0) >= 0.0,
-                            points = state.distanceSeries,
-                            valueFormatter = { meters -> Formatters.formatDistance(meters, unitSystem) },
-                            emptyHint = "No distance records synced for this range"
-                        )
+                    ActivityChartMetric.DISTANCE -> { meters ->
+                        Formatters.formatDistance(meters, unitSystem)
                     }
                 }
+
+                SpectrumBarChartCard(
+                    title = selectedMetric.chartTitle,
+                    headlineValue = headlineValue,
+                    deltaBadge = activeDeltaLabel,
+                    deltaPositive = (activeDelta ?: 0.0) >= 0.0,
+                    points = points,
+                    valueFormatter = formatter,
+                    emptyHint = emptyHint,
+                    headerSlot = {
+                        ActivityMetricSwitcher(
+                            selectedMetric = selectedMetric,
+                            onSelectMetric = { selectedMetric = it }
+                        )
+                    }
+                )
             }
 
             // Compact Analytics Insights Strip
@@ -472,37 +473,19 @@ fun ActivityScreen(
                                 color = c.ink
                             )
                             Text(
-                                text = "Once your Pebble Qore 2 writes steps, distance, calories, or workouts to Health Connect, QorePulse archives real readings here automatically.",
+                                text = "Once your Pebble Qore 2 writes steps, distance, calories, or workouts to Health Connect, pull down from the top to sync or open Settings.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.inkMuted
                             )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            OutlinedButton(
+                                onClick = onOpenDevices,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("activity_empty_devices_btn")
                             ) {
-                                Button(
-                                    onClick = onSync,
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("activity_empty_sync_btn")
-                                ) {
-                                    Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Sync now")
-                                }
-                                OutlinedButton(
-                                    onClick = onOpenDevices,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("activity_empty_devices_btn")
-                                ) {
-                                    Text("Open Devices", color = c.ink)
-                                }
+                                Text("Open Devices & Settings", color = c.ink)
                             }
                         }
                     }
@@ -664,6 +647,17 @@ fun ActivityScreen(
             stepGoal = stepGoal,
             unitSystem = unitSystem,
             onDismiss = { selectedDailyRow = null }
+        )
+    }
+
+    if (showTrainingLoadSheet) {
+        TrainingLoadDetailSheet(
+            state = readinessState,
+            onJumpToWorkouts = {
+                showTrainingLoadSheet = false
+                scope.launch { listState.animateScrollToItem(workoutsHeaderIndex) }
+            },
+            onDismiss = { showTrainingLoadSheet = false }
         )
     }
 }

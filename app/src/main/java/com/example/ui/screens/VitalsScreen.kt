@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,23 +30,27 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DateRangeBounds
 import com.example.data.model.Formatters
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.RangeMode
 import com.example.data.model.UnitSystem
+import com.example.data.model.VitalFocusSection
 import com.example.data.model.VitalSummary
 import com.example.data.model.VitalType
 import com.example.ui.VitalsTabState
 import com.example.ui.components.AuroraHeaderWash
 import com.example.ui.components.HeartRate24hChartCard
 import com.example.ui.components.RangeControlHeader
+import com.example.ui.components.SpectrumBarChartCard
 import com.example.ui.components.VitalTrendLine
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
@@ -54,6 +59,7 @@ import com.example.ui.theme.AccentHrv
 import com.example.ui.theme.AccentSpO2
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
+import kotlin.math.roundToInt
 
 @Composable
 fun VitalsScreen(
@@ -63,16 +69,31 @@ fun VitalsScreen(
     rangeMode: RangeMode,
     bounds: DateRangeBounds,
     unitSystem: UnitSystem,
+    focusSection: VitalFocusSection? = null,
+    onConsumeFocusSection: () -> Unit = {},
     onSelectMode: (RangeMode) -> Unit,
     onShiftPeriod: (Boolean) -> Unit,
     onOpenCustomPicker: () -> Unit
 ) {
     val c = QoreTheme.colors
+    val listState = rememberLazyListState()
     val rhrSum = state.summaries[VitalType.RESTING_HR]
     val hrvSum = state.summaries[VitalType.HRV_RMSSD]
     val spo2Sum = state.summaries[VitalType.SPO2]
     val bodyTempSum = state.summaries[VitalType.BODY_TEMP]
     val skinDeltaSum = state.summaries[VitalType.SKIN_TEMP_DELTA]
+
+    LaunchedEffect(focusSection) {
+        val target = focusSection ?: return@LaunchedEffect
+        val index = when (target) {
+            VitalFocusSection.HEART_RATE -> 2
+            VitalFocusSection.STRESS -> 3
+            VitalFocusSection.HRV -> 5
+            VitalFocusSection.VITALS -> 0
+        }
+        listState.animateScrollToItem(index)
+        onConsumeFocusSection()
+    }
 
     Box(
         modifier = Modifier
@@ -82,6 +103,7 @@ fun VitalsScreen(
         AuroraHeaderWash()
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -117,6 +139,28 @@ fun VitalsScreen(
                 HeartRate24hChartCard(
                     data = state.heartRate24h,
                     hrZones = profileMetrics.hrZones
+                )
+            }
+
+            item {
+                val latestStress = state.stressSeries.lastOrNull { it.value != null }?.value?.roundToInt()
+                val stressHeadline = latestStress?.let { score ->
+                    when {
+                        score <= 28 -> "Peace"
+                        score <= 52 -> "Balanced"
+                        score <= 74 -> "Moderate"
+                        else -> "Elevated"
+                    }
+                } ?: Formatters.UNAVAILABLE
+                SpectrumBarChartCard(
+                    title = "Stress & recovery load",
+                    headlineValue = stressHeadline,
+                    deltaBadge = latestStress?.let { "Index $it/100" },
+                    deltaPositive = (latestStress ?: 0) <= 52,
+                    points = state.stressSeries,
+                    valueFormatter = { v -> "${v.roundToInt()}" },
+                    emptyHint = "Sync HRV or Resting HR in Health Connect to plot daily stress",
+                    modifier = Modifier.testTag("vitals_stress_chart_card")
                 )
             }
 

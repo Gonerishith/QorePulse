@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -35,13 +36,9 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.LocalFireDepartment
-import androidx.compose.material.icons.rounded.MonitorHeart
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.WaterDrop
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +63,7 @@ import com.example.R
 import com.example.data.model.AppTab
 import com.example.data.model.Formatters
 import com.example.data.model.HealthConnectAvailability
+import com.example.data.model.HeroTimePeriod
 import com.example.data.model.ProfileAnalyzer
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.UnitSystem
@@ -105,23 +103,28 @@ fun HomeScreen(
     archiveStats: ArchiveStats,
     hcAvailability: HealthConnectAvailability,
     grantedCount: Int,
-    totalPermCount: Int,
     stepGoal: Int,
     sleepGoalMinutes: Int,
     unitSystem: UnitSystem,
     selectedSource: String?,
-    lastSyncMillis: Long?,
-    isSyncing: Boolean,
-    onSync: () -> Unit,
     onRequestPermissions: () -> Unit,
     onEditProfile: () -> Unit,
     onNavigate: (AppTab) -> Unit
 ) {
     val c = QoreTheme.colors
     val dateFmt = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())
-    val baseGreeting = Formatters.greetingForHour(LocalTime.now().hour)
-    val greeting = if (profile.name.isNotBlank()) "$baseGreeting,\n${profile.name}" else baseGreeting
+    val currentHour = LocalTime.now().hour
+    val heroPeriod = Formatters.heroPeriodForHour(currentHour)
+    val baseGreeting = Formatters.greetingForHour(currentHour)
+    val topGreeting = if (profile.name.isNotBlank()) "$baseGreeting, ${profile.name}" else baseGreeting
     val initial = profile.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Q"
+
+    val heroBackdropRes = when (heroPeriod) {
+        HeroTimePeriod.MORNING -> R.drawable.img_hero_morning
+        HeroTimePeriod.AFTERNOON -> R.drawable.img_hero_afternoon
+        HeroTimePeriod.EVENING -> R.drawable.img_hero_evening
+        HeroTimePeriod.NIGHT -> R.drawable.img_hero_night
+    }
 
     val stepsProgress = homeState.todayActivity.steps?.let {
         (it.toFloat() / stepGoal.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -137,14 +140,10 @@ fun HomeScreen(
     val statusText = when {
         hcAvailability == HealthConnectAvailability.UNAVAILABLE -> "Health Connect missing"
         hcAvailability == HealthConnectAvailability.UPDATE_REQUIRED -> "Update Health Connect"
-        grantedCount == 0 -> "Tap to sync band"
-        homeState.availableMetricsCount > 0 -> "Synced · ${homeState.availableMetricsCount} metrics"
-        else -> "Connected · Awaiting data"
+        grantedCount == 0 -> "Connect Health Connect"
+        homeState.availableMetricsCount > 0 -> "${homeState.availableMetricsCount} metrics · Pull to refresh"
+        else -> "Connected · Pull down to sync"
     }
-
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_hero_backdrop)
-    } else null
 
     val analysisSummary = ProfileAnalyzer.buildDailyAnalysisSummary(
         profile = profile,
@@ -174,14 +173,24 @@ fun HomeScreen(
                         .fillMaxWidth()
                         .height(374.dp)
                 ) {
-                    AsyncImage(
-                        model = R.drawable.img_hero_backdrop,
-                        contentDescription = "Morning runner atmosphere",
-                        placeholder = previewPainter,
-                        error = previewPainter,
-                        contentScale = ContentScale.Crop,
+                    Crossfade(
+                        targetState = heroBackdropRes,
+                        animationSpec = tween(durationMillis = 500),
+                        label = "hero_time_backdrop",
                         modifier = Modifier.fillMaxSize()
-                    )
+                    ) { drawableRes ->
+                        val previewPainter = if (LocalInspectionMode.current) {
+                            painterResource(drawableRes)
+                        } else null
+                        AsyncImage(
+                            model = drawableRes,
+                            contentDescription = heroPeriod.contentDescription,
+                            placeholder = previewPainter,
+                            error = previewPainter,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -201,113 +210,70 @@ fun HomeScreen(
                             .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Top Bar: Pulse Wordmark + Sync + Profile Initial Avatar
+                        // Top Bar: Compact Greeting + Date + Profile Initial Avatar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val logoPreview = if (LocalInspectionMode.current) {
-                                    painterResource(R.drawable.img_app_logo)
-                                } else null
-                                AsyncImage(
-                                    model = R.drawable.img_app_logo,
-                                    contentDescription = "QorePulse logo",
-                                    placeholder = logoPreview,
-                                    error = logoPreview,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
                                 Text(
-                                    text = "QorePulse",
+                                    text = topGreeting,
                                     style = MaterialTheme.typography.titleLarge.copy(
+                                        fontSize = 19.sp,
+                                        lineHeight = 23.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = (-0.4).sp
+                                        letterSpacing = (-0.3).sp
                                     ),
-                                    color = Color.White
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("hero_greeting_text")
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${homeState.today.format(dateFmt)} · ${heroPeriod.label}",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.sp
+                                    ),
+                                    color = Color.White.copy(alpha = 0.84f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                color = HeroGlassPill,
+                                shape = CircleShape,
+                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.72f)),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .testTag("hero_profile_avatar")
+                                    .clickable(onClick = onEditProfile)
                             ) {
-                                Surface(
-                                    color = HeroGlassPill,
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.dp, HeroGlassBorder)
-                                ) {
-                                    IconButton(
-                                        onClick = { if (isConnected) onSync() else onRequestPermissions() },
-                                        modifier = Modifier.testTag("hero_sync_button")
-                                    ) {
-                                        if (isSyncing) {
-                                            CircularProgressIndicator(
-                                                color = Color.White,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Sync,
-                                                contentDescription = "Sync Health Connect",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Surface(
-                                    color = HeroGlassPill,
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.72f)),
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .testTag("hero_profile_avatar")
-                                        .clickable(onClick = onEditProfile)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = initial,
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            color = Color.White
-                                        )
-                                    }
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = initial,
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = Color.White
+                                    )
                                 }
                             }
                         }
 
-                        // Greeting + Segmented Spectrum Ring
+                        // Status Pill + Segmented Spectrum Ring
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.Bottom
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = homeState.today.format(dateFmt),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = greeting,
-                                    style = MaterialTheme.typography.headlineLarge.copy(
-                                        fontSize = 28.sp,
-                                        lineHeight = 32.sp
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
+                            Box(modifier = Modifier.weight(1f)) {
                                 Surface(
                                     color = HeroGlassPill,
                                     shape = RoundedCornerShape(999.dp),
@@ -315,7 +281,9 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
                                         .testTag("hero_status_pill")
-                                        .clickable { if (isConnected) onSync() else onRequestPermissions() }
+                                        .clickable {
+                                            if (isConnected) onNavigate(AppTab.DEVICES) else onRequestPermissions()
+                                        }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -374,14 +342,14 @@ fun HomeScreen(
                             .padding(start = 16.dp, end = 16.dp, top = 66.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Primary Companion Sync Action Card with subtle breathing glowing gradient
+                        // Companion Connection Card with subtle breathing glowing gradient (No manual Sync button)
                         val syncTransition = rememberInfiniteTransition(label = "hc_sync_glow")
                         val glowPulse by syncTransition.animateFloat(
                             initialValue = 0.28f,
                             targetValue = 0.62f,
                             animationSpec = infiniteRepeatable(
                                 animation = tween(
-                                    durationMillis = if (isSyncing) 900 else 2600,
+                                    durationMillis = 2600,
                                     easing = LinearEasing
                                 ),
                                 repeatMode = RepeatMode.Reverse
@@ -410,6 +378,11 @@ fun HomeScreen(
                                         ambientColor = SpectrumEmerald.copy(alpha = glowPulse * 0.45f),
                                         spotColor = AccentSteps.copy(alpha = glowPulse * 0.5f)
                                     )
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .testTag("home_companion_card")
+                                    .clickable {
+                                        if (isConnected) onNavigate(AppTab.DEVICES) else onRequestPermissions()
+                                    }
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -460,16 +433,16 @@ fun HomeScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = if (isConnected) "Pebble Qore 2 Sync" else "Connect Health Connect",
+                                                text = if (isConnected) "Pebble Qore 2 Connected" else "Connect Health Connect",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = c.ink,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             val syncSub = if (isConnected) {
-                                                "${Formatters.formatSourceName(selectedSource)} · $grantedCount/$totalPermCount perms"
+                                                "${Formatters.formatSourceName(selectedSource)} · Drag down from top to sync"
                                             } else {
-                                                "Auto-sync steps, sleep, HR, HRV, SpO₂ & temp"
+                                                "Tap to authorize steps, sleep, HR, HRV, SpO₂ & temp"
                                             }
                                             Text(
                                                 text = syncSub,
@@ -480,32 +453,12 @@ fun HomeScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .clip(CircleShape)
-                                                .background(c.activePill)
-                                                .testTag("home_primary_sync_btn")
-                                                .clickable {
-                                                    if (isConnected) onSync() else onRequestPermissions()
-                                                }
-                                        ) {
-                                            if (isSyncing) {
-                                                CircularProgressIndicator(
-                                                    color = c.onActivePill,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Sync,
-                                                    contentDescription = if (isConnected) "Sync now" else "Connect",
-                                                    tint = c.onActivePill,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = if (isConnected) "Open Devices & Settings" else "Connect Health Connect",
+                                            tint = c.inkMuted,
+                                            modifier = Modifier.size(22.dp)
+                                        )
                                     }
                                 }
                             }
@@ -518,14 +471,6 @@ fun HomeScreen(
                                 actionLabel = "Connect",
                                 onAction = onRequestPermissions,
                                 actionTestTag = "home_banner_connect_btn"
-                            )
-                        } else if (lastSyncMillis == null) {
-                            AuroraActionBanner(
-                                icon = Icons.Rounded.Sync,
-                                message = "Pull the last 30 days into your private local archive.",
-                                actionLabel = "Sync",
-                                onAction = onSync,
-                                actionTestTag = "home_banner_sync_btn"
                             )
                         }
 
@@ -620,9 +565,8 @@ fun HomeScreen(
                             subtitle = "Age ${profile.age} · BMI ${String.format(Locale.getDefault(), "%.1f", profileMetrics.bmi)} · $totalArchived archived",
                             bodyText = analysisSummary,
                             chips = listOf(
-                                "Sync now" to onSync,
                                 "Edit profile" to onEditProfile,
-                                "Devices" to { onNavigate(AppTab.DEVICES) }
+                                "Settings" to { onNavigate(AppTab.DEVICES) }
                             )
                         )
                     }

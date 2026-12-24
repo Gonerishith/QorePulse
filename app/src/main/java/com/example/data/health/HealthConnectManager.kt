@@ -7,18 +7,23 @@ import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.HealthConnectFeatures
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.BodyFatRecord
 import androidx.health.connect.client.records.BodyTemperatureRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.FloorsClimbedRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.HeartRateVariabilityRmssdRecord
 import androidx.health.connect.client.records.OxygenSaturationRecord
 import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.RespiratoryRateRecord
 import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.SkinTemperatureRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.Vo2MaxRecord
+import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import com.example.data.db.DailyActivityEntity
@@ -72,7 +77,12 @@ class HealthConnectManager(private val context: Context) {
         HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class) to "HRV",
         HealthPermission.getReadPermission(OxygenSaturationRecord::class) to "SpO₂",
         HealthPermission.getReadPermission(BodyTemperatureRecord::class) to "Body temp",
-        HealthPermission.getReadPermission(SkinTemperatureRecord::class) to "Skin temp"
+        HealthPermission.getReadPermission(SkinTemperatureRecord::class) to "Skin temp",
+        HealthPermission.getReadPermission(RespiratoryRateRecord::class) to "Respiratory",
+        HealthPermission.getReadPermission(Vo2MaxRecord::class) to "VO₂ max",
+        HealthPermission.getReadPermission(FloorsClimbedRecord::class) to "Floors",
+        HealthPermission.getReadPermission(WeightRecord::class) to "Weight",
+        HealthPermission.getReadPermission(BodyFatRecord::class) to "Body fat"
     )
 
     val readPermissions: Set<String> = foregroundPermissionLabels.map { it.first }.toSet()
@@ -389,6 +399,76 @@ class HealthConnectManager(private val context: Context) {
             }
         } else skipped += "Skin temp"
 
+        if (isAllowed(RespiratoryRateRecord::class)) {
+            readAllRecords(client, RespiratoryRateRecord::class, startInstant, endInstant).forEach { rec ->
+                vitals += VitalSampleEntity(
+                    sampleId = "${rec.metadata.id}_resp",
+                    metricType = VitalType.RESPIRATORY_RATE.name,
+                    dateIso = rec.time.atZone(zone).toLocalDate().toString(),
+                    timestampMillis = rec.time.toEpochMilli(),
+                    value = rec.rate,
+                    unit = "brpm",
+                    sourcePackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+        } else skipped += "Respiratory"
+
+        if (isAllowed(Vo2MaxRecord::class)) {
+            readAllRecords(client, Vo2MaxRecord::class, startInstant, endInstant).forEach { rec ->
+                vitals += VitalSampleEntity(
+                    sampleId = "${rec.metadata.id}_vo2",
+                    metricType = VitalType.VO2_MAX.name,
+                    dateIso = rec.time.atZone(zone).toLocalDate().toString(),
+                    timestampMillis = rec.time.toEpochMilli(),
+                    value = rec.vo2MillilitersPerMinuteKilogram,
+                    unit = "mL/kg/min",
+                    sourcePackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+        } else skipped += "VO₂ max"
+
+        if (isAllowed(FloorsClimbedRecord::class)) {
+            readAllRecords(client, FloorsClimbedRecord::class, startInstant, endInstant).forEach { rec ->
+                vitals += VitalSampleEntity(
+                    sampleId = "${rec.metadata.id}_floors",
+                    metricType = VitalType.FLOORS_CLIMBED.name,
+                    dateIso = rec.startTime.atZone(zone).toLocalDate().toString(),
+                    timestampMillis = rec.endTime.toEpochMilli(),
+                    value = rec.floors,
+                    unit = "floors",
+                    sourcePackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+        } else skipped += "Floors"
+
+        if (isAllowed(WeightRecord::class)) {
+            readAllRecords(client, WeightRecord::class, startInstant, endInstant).forEach { rec ->
+                vitals += VitalSampleEntity(
+                    sampleId = "${rec.metadata.id}_weight",
+                    metricType = VitalType.WEIGHT.name,
+                    dateIso = rec.time.atZone(zone).toLocalDate().toString(),
+                    timestampMillis = rec.time.toEpochMilli(),
+                    value = rec.weight.inKilograms,
+                    unit = "kg",
+                    sourcePackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+        } else skipped += "Weight"
+
+        if (isAllowed(BodyFatRecord::class)) {
+            readAllRecords(client, BodyFatRecord::class, startInstant, endInstant).forEach { rec ->
+                vitals += VitalSampleEntity(
+                    sampleId = "${rec.metadata.id}_bodyfat",
+                    metricType = VitalType.BODY_FAT.name,
+                    dateIso = rec.time.atZone(zone).toLocalDate().toString(),
+                    timestampMillis = rec.time.toEpochMilli(),
+                    value = rec.percentage.value,
+                    unit = "%",
+                    sourcePackage = rec.metadata.dataOrigin.packageName
+                )
+            }
+        } else skipped += "Body fat"
+
         // Active Workouts (ExerciseSessionRecord) enriched strictly from real overlapping samples
         val workouts = mutableListOf<WorkoutSessionEntity>()
         if (isAllowed(ExerciseSessionRecord::class)) {
@@ -513,8 +593,10 @@ class HealthConnectManager(private val context: Context) {
             ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
             ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING -> "Strength"
             ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> "HIIT"
+            ExerciseSessionRecord.EXERCISE_TYPE_BOOT_CAMP -> "Boot Camp"
             ExerciseSessionRecord.EXERCISE_TYPE_YOGA -> "Yoga"
             ExerciseSessionRecord.EXERCISE_TYPE_PILATES -> "Pilates"
+            ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING -> "Stretching"
             ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL -> "Elliptical"
             ExerciseSessionRecord.EXERCISE_TYPE_ROWING,
             ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE -> "Rowing"
@@ -523,11 +605,32 @@ class HealthConnectManager(private val context: Context) {
             ExerciseSessionRecord.EXERCISE_TYPE_BADMINTON -> "Badminton"
             ExerciseSessionRecord.EXERCISE_TYPE_CRICKET -> "Cricket"
             ExerciseSessionRecord.EXERCISE_TYPE_FOOTBALL_AMERICAN,
+            ExerciseSessionRecord.EXERCISE_TYPE_FOOTBALL_AUSTRALIAN,
             ExerciseSessionRecord.EXERCISE_TYPE_SOCCER -> "Football"
             ExerciseSessionRecord.EXERCISE_TYPE_BASKETBALL -> "Basketball"
+            ExerciseSessionRecord.EXERCISE_TYPE_VOLLEYBALL -> "Volleyball"
             ExerciseSessionRecord.EXERCISE_TYPE_TENNIS -> "Tennis"
+            ExerciseSessionRecord.EXERCISE_TYPE_TABLE_TENNIS -> "Table Tennis"
+            ExerciseSessionRecord.EXERCISE_TYPE_SQUASH -> "Squash"
+            ExerciseSessionRecord.EXERCISE_TYPE_RACQUETBALL -> "Racquetball"
+            ExerciseSessionRecord.EXERCISE_TYPE_BASEBALL,
+            ExerciseSessionRecord.EXERCISE_TYPE_SOFTBALL -> "Baseball"
+            ExerciseSessionRecord.EXERCISE_TYPE_GOLF -> "Golf"
+            ExerciseSessionRecord.EXERCISE_TYPE_BOXING -> "Boxing"
+            ExerciseSessionRecord.EXERCISE_TYPE_MARTIAL_ARTS -> "Martial Arts"
+            ExerciseSessionRecord.EXERCISE_TYPE_FENCING -> "Fencing"
+            ExerciseSessionRecord.EXERCISE_TYPE_GYMNASTICS -> "Gymnastics"
             ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS -> "Calisthenics"
             ExerciseSessionRecord.EXERCISE_TYPE_DANCING -> "Dancing"
+            ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING -> "Climbing"
+            ExerciseSessionRecord.EXERCISE_TYPE_SKATING -> "Skating"
+            ExerciseSessionRecord.EXERCISE_TYPE_SKIING,
+            ExerciseSessionRecord.EXERCISE_TYPE_SNOWBOARDING,
+            ExerciseSessionRecord.EXERCISE_TYPE_SNOWSHOEING -> "Winter Sports"
+            ExerciseSessionRecord.EXERCISE_TYPE_SURFING,
+            ExerciseSessionRecord.EXERCISE_TYPE_PADDLING,
+            ExerciseSessionRecord.EXERCISE_TYPE_SAILING -> "Water Sports"
+            ExerciseSessionRecord.EXERCISE_TYPE_WHEELCHAIR -> "Wheelchair"
             ExerciseSessionRecord.EXERCISE_TYPE_GUIDED_BREATHING -> "Breathwork"
             ExerciseSessionRecord.EXERCISE_TYPE_OTHER_WORKOUT -> "Workout"
             else -> "Workout"

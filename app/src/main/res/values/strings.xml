@@ -25,4 +25,18 @@
     <!-- Health Connect & Privacy -->
     <string name="hc_rationale_title">Privacy &amp; Health Connect</string>
     <string name="hc_rationale_body">QorePulse requests read-only access to Health Connect so it can display and locally archive daily summaries, active workouts, sleep stages, and vital measurements synced by your Pebble Qore 2 or Pebble Halo companion app. Optional background read access lets QorePulse periodically archive new workouts and daily summaries while the app is closed. All health data stays strictly on your device in local storage and is never uploaded to external servers or sold to third parties. You may export or delete your local archive at any time inside Devices.</string>
+
+    <!-- Home Screen Widgets -->
+    <string name="widget_steps_title">QorePulse Steps &amp; Goal</string>
+    <string name="widget_steps_desc">Today\'s synced step count, daily goal progress bar, active calories, and distance.</string>
+    <string name="widget_summary_title">QorePulse Daily Summary</string>
+    <string name="widget_summary_desc">At-a-glance Steps, Sleep, Resting HR, and HRV/SpO₂ from Health Connect.</string>
+    <string name="widget_sleep_vitals_title">QorePulse Sleep &amp; Vitals</string>
+    <string name="widget_sleep_vitals_desc">Compact bar showing latest sleep duration alongside Resting HR and HRV/SpO₂.</string>
+    <string name="widget_steps_label">Steps</string>
+    <string name="widget_rest_hr_label">Rest HR</string>
+    <string name="widget_recovery_label">HRV · SpO₂</string>
+    <string name="widget_goal_placeholder">Goal —</string>
+    <string name="widget_tap_sync">Tap sync</string>
+    <string name="widget_sync_cd">Sync Health Connect</string>
 </resources>

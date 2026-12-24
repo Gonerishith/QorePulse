@@ -7,4 +7,19 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- QorePulse Home Widget Palette (Light) -->
+    <color name="widget_card_bg">#FFFFFFFF</color>
+    <color name="widget_tile_bg">#FFEEF1F6</color>
+    <color name="widget_border">#FFE6E9F0</color>
+    <color name="widget_track_bg">#FFECEFF4</color>
+    <color name="widget_pill_bg">#FFE6F4FE</color>
+    <color name="widget_ink">#FF111318</color>
+    <color name="widget_ink_muted">#FF667085</color>
+
+    <color name="widget_accent_steps">#FF0EA5E9</color>
+    <color name="widget_accent_emerald">#FF12C482</color>
+    <color name="widget_accent_sleep">#FF9333EA</color>
+    <color name="widget_accent_heart">#FFE11D74</color>
+    <color name="widget_accent_hrv">#FF6366F1</color>
 </resources>

@@ -68,6 +68,8 @@ class HealthSyncWorker(
                 }
             }
 
+            com.example.widget.QoreWidgetUpdater.updateAll(applicationContext)
+
             if (res.status == com.example.data.model.SyncStatus.ERROR && runAttemptCount < 2) {
                 Result.retry()
             } else {

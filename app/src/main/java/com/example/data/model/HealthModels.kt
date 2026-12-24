@@ -34,7 +34,12 @@ enum class VitalType(val label: String, val unitMetric: String) {
     SPO2("Blood Oxygen", "%"),
     SKIN_TEMP_DELTA("Skin Temp Δ", "°C"),
     SKIN_TEMP_BASELINE("Skin Temp Baseline", "°C"),
-    BODY_TEMP("Body Temp", "°C")
+    BODY_TEMP("Body Temp", "°C"),
+    RESPIRATORY_RATE("Respiratory Rate", "brpm"),
+    VO2_MAX("VO₂ Max", "mL/kg/min"),
+    FLOORS_CLIMBED("Floors Climbed", "floors"),
+    WEIGHT("Weight", "kg"),
+    BODY_FAT("Body Fat", "%")
 }
 
 enum class SleepStageType(val label: String) {
@@ -81,7 +86,19 @@ data class ActivityTotals(
     val distanceMeters: Double? = null,
     val activeCaloriesKcal: Double? = null,
     val totalCaloriesKcal: Double? = null,
-    val recordedDays: Int = 0
+    val recordedDays: Int = 0,
+    val workoutMinutes: Int = 0,
+    val workoutCount: Int = 0,
+    val floorsClimbed: Double? = null
+)
+
+data class SportModeSummary(
+    val exerciseLabel: String,
+    val sessionCount: Int,
+    val totalDurationMinutes: Int,
+    val totalCaloriesKcal: Double? = null,
+    val totalDistanceMeters: Double? = null,
+    val avgHeartRateBpm: Double? = null
 )
 
 data class MetricSeriesPoint(
@@ -103,6 +120,31 @@ data class SleepStageBlock(
         get() = ((endEpochMillis - startEpochMillis) / 60_000L).toInt().coerceAtLeast(0)
 }
 
+data class SleepStageRatio(
+    val deepPercent: Float? = null,
+    val lightPercent: Float? = null,
+    val remPercent: Float? = null,
+    val awakePercent: Float? = null,
+    val restorativePercent: Float? = null,
+    val efficiencyPercent: Int? = null
+)
+
+data class SleepOvernightVitals(
+    val avgHeartRateBpm: Double? = null,
+    val minHeartRateBpm: Double? = null,
+    val maxHeartRateBpm: Double? = null,
+    val avgSpO2Percent: Double? = null,
+    val minSpO2Percent: Double? = null,
+    val avgHrvMs: Double? = null,
+    val avgBodyTempCelsius: Double? = null,
+    val avgSkinTempDeltaCelsius: Double? = null,
+    val avgRespiratoryRateBrpm: Double? = null
+) {
+    val hasAnyReading: Boolean
+        get() = avgHeartRateBpm != null || avgSpO2Percent != null || avgHrvMs != null ||
+            avgBodyTempCelsius != null || avgSkinTempDeltaCelsius != null || avgRespiratoryRateBrpm != null
+}
+
 data class SleepSummary(
     val sessionId: String,
     val dateIso: String,
@@ -114,7 +156,12 @@ data class SleepSummary(
     val remMinutes: Int?,
     val awakeMinutes: Int?,
     val sourcePackage: String,
-    val stages: List<SleepStageBlock>
+    val stages: List<SleepStageBlock>,
+    val sleepScore: Int? = null,
+    val inBedMinutes: Int = ((endEpochMillis - startEpochMillis) / 60_000L).toInt().coerceAtLeast(totalMinutes),
+    val stageRatio: SleepStageRatio? = null,
+    val overnightVitals: SleepOvernightVitals? = null,
+    val summaryText: String? = null
 ) {
     val hasStages: Boolean
         get() = (deepMinutes ?: 0) + (lightMinutes ?: 0) + (remMinutes ?: 0) > 0
@@ -127,6 +174,7 @@ data class SleepStageBreakdown(
     val awakeMinutes: Int? = null,
     val totalStageMinutes: Int = 0,
     val efficiencyPercent: Int? = null,
+    val restorativePercent: Int? = null,
     val sessionCountWithStages: Int = 0
 ) {
     val hasStages: Boolean get() = totalStageMinutes > 0
@@ -239,15 +287,24 @@ object Formatters {
         }
     }
 
-    fun formatSourceName(packageName: String?): String = when (packageName) {
-        null -> "All Sources"
-        "com.pebble.plus" -> "Pebble Qore"
-        "com.pebble.halo", "com.srk.pebblehalo" -> "Pebble Halo"
-        "com.google.android.apps.fitness" -> "Google Fit"
-        "com.google.android.gms" -> "Android System"
-        "com.sec.android.app.shealth" -> "Samsung Health"
-        "com.fitbit.FitbitMobile" -> "Fitbit"
-        else -> packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    fun formatSourceName(packageName: String?): String = when {
+        packageName == null -> "All Sources"
+        packageName == "com.pebble.plus" -> "Pebble Qore"
+        packageName == "com.pebble.halo" || packageName == "com.srk.pebblehalo" -> "Pebble Halo"
+        packageName == "com.pebble.qore" || packageName == "com.pebble.health" -> "Pebble Qore"
+        packageName == "com.google.android.apps.fitness" -> "Google Fit"
+        packageName == "com.google.android.gms" -> "Android System"
+        packageName == "com.sec.android.app.shealth" -> "Samsung Health"
+        packageName == "com.fitbit.FitbitMobile" -> "Fitbit"
+        packageName.contains("halo", ignoreCase = true) -> "Pebble Halo"
+        packageName.contains("pebble", ignoreCase = true) ||
+            packageName.contains("qore", ignoreCase = true) -> "Pebble Qore"
+        !packageName.contains('.') && packageName.length > 16 ->
+            "Synced App (${packageName.take(6)}…)"
+        else -> {
+            val tail = packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            if (tail.length > 18) "${tail.take(12)}…" else tail
+        }
     }
 
     fun computePercentDelta(current: Double?, previous: Double?): Double? {
@@ -265,10 +322,24 @@ object Formatters {
         }
     }
 
-    fun greetingForHour(hour: Int): String = when (hour) {
+    fun greetingForHour(hour: Int): String = when (((hour % 24) + 24) % 24) {
         in 5..11 -> "Good morning"
         in 12..16 -> "Good afternoon"
-        in 17..21 -> "Good evening"
+        in 17..20 -> "Good evening"
         else -> "Rest well"
     }
+
+    fun heroPeriodForHour(hour: Int): HeroTimePeriod = when (((hour % 24) + 24) % 24) {
+        in 5..11 -> HeroTimePeriod.MORNING
+        in 12..16 -> HeroTimePeriod.AFTERNOON
+        in 17..20 -> HeroTimePeriod.EVENING
+        else -> HeroTimePeriod.NIGHT
+    }
+}
+
+enum class HeroTimePeriod(val label: String, val contentDescription: String) {
+    MORNING("Morning sunrise", "Morning sunrise runner atmosphere"),
+    AFTERNOON("Afternoon daylight", "Afternoon sunlight runner atmosphere"),
+    EVENING("Sunset evening", "Sunset evening cooldown atmosphere"),
+    NIGHT("Calm night", "Calm sleeping nighttime atmosphere")
 }
