@@ -110,6 +110,22 @@ interface QoreDao {
     @Query("SELECT * FROM vital_samples ORDER BY timestampMillis ASC")
     suspend fun getAllVitals(): List<VitalSampleEntity>
 
+    @Query(
+        """
+        SELECT * FROM vital_samples
+        WHERE metricType = :metricType
+          AND timestampMillis BETWEEN :startMillis AND :endMillis
+          AND (:source IS NULL OR sourcePackage = :source)
+        ORDER BY timestampMillis ASC
+        """
+    )
+    suspend fun getVitalsBetweenMillis(
+        metricType: String,
+        startMillis: Long,
+        endMillis: Long,
+        source: String?
+    ): List<VitalSampleEntity>
+
     // ── Workouts (ExerciseSessionRecord) ──────────────────────────────────────
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

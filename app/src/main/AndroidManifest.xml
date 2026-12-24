@@ -40,6 +40,9 @@
     <uses-permission android:name="android.permission.health.READ_EXERCISE" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
+    <!-- Optional local notifications (Android 13+ runtime permission requested only when enabled by user) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Package visibility for Health Connect and Pebble companion apps -->
     <queries>
         <package android:name="com.google.android.apps.healthdata" />

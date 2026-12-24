@@ -83,6 +83,24 @@ class HealthRepository(
             dao.getActivitiesSnapshot(range.start.toString(), range.end.toString(), source)
         }
 
+    suspend fun getHeartRateForWorkout(
+        startMillis: Long,
+        endMillis: Long,
+        source: String?
+    ): List<VitalSampleEntity> = withContext(Dispatchers.IO) {
+        dao.getVitalsBetweenMillis(
+            metricType = VitalType.HEART_RATE.name,
+            startMillis = startMillis,
+            endMillis = endMillis,
+            source = source
+        )
+    }
+
+    suspend fun getTodayStepCount(dateIso: String, source: String?): Long? = withContext(Dispatchers.IO) {
+        val rows = dao.getActivitiesSnapshot(dateIso, dateIso, source)
+        aggregateActivityTotals(rows).steps
+    }
+
     suspend fun syncFromHealthConnect(
         daysBack: Long = 30L,
         originLabel: String = "Manual"
@@ -456,6 +474,58 @@ class HealthRepository(
                 efficiencyPercent = efficiency,
                 sessionCountWithStages = staged.size
             )
+        }
+
+        /**
+         * Distributes real workout duration across Tanaka HR zones using recorded HR sample counts.
+         * Returns empty list when no HR samples overlap the workout (never invents zone minutes).
+         */
+        fun computeHrZonePercentages(
+            hrBpmValues: List<Double>,
+            zones: List<com.example.data.model.HeartRateZone>
+        ): List<Pair<com.example.data.model.HeartRateZone, Float>> {
+            if (hrBpmValues.isEmpty() || zones.isEmpty()) return emptyList()
+            val counts = IntArray(zones.size)
+            hrBpmValues.forEach { bpmDouble ->
+                val bpm = bpmDouble.toInt()
+                val idx = zones.indexOfFirst { bpm in it.minBpm..it.maxBpm }.let { found ->
+                    when {
+                        found >= 0 -> found
+                        bpm < zones.first().minBpm -> 0
+                        else -> zones.lastIndex
+                    }
+                }
+                counts[idx]++
+            }
+            val total = hrBpmValues.size.toFloat()
+            return zones.mapIndexed { idx, zone -> zone to (counts[idx] / total) }
+        }
+
+        fun formatWorkoutPaceOrSpeed(
+            exerciseLabel: String,
+            durationMinutes: Int,
+            distanceMeters: Double?,
+            unitSystem: com.example.data.model.UnitSystem
+        ): Pair<String, String>? {
+            if (distanceMeters == null || distanceMeters <= 50.0 || durationMinutes <= 0) return null
+            val distUnits = if (unitSystem == com.example.data.model.UnitSystem.IMPERIAL) {
+                distanceMeters / 1609.344
+            } else {
+                distanceMeters / 1000.0
+            }
+            val unitSuffix = if (unitSystem == com.example.data.model.UnitSystem.IMPERIAL) "mi" else "km"
+            val isSpeedSport = exerciseLabel.contains("Cycling", ignoreCase = true) ||
+                exerciseLabel.contains("Bike", ignoreCase = true)
+            return if (isSpeedSport) {
+                val hours = durationMinutes / 60.0
+                val speed = distUnits / hours
+                "Avg speed" to String.format(Locale.getDefault(), "%.1f %s/h", speed, unitSuffix)
+            } else {
+                val minsPerUnit = durationMinutes / distUnits
+                val whole = minsPerUnit.toInt()
+                val secs = ((minsPerUnit - whole) * 60.0).toInt().coerceIn(0, 59)
+                "Avg pace" to String.format(Locale.getDefault(), "%d:%02d /%s", whole, secs, unitSuffix)
+            }
         }
 
         private fun SleepSessionEntity.toSummary(stages: List<com.example.data.db.SleepStageEntity>): SleepSummary =

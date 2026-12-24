@@ -50,6 +50,10 @@ data class AppPreferences(
     val backgroundSyncEnabled: Boolean = false,
     val syncIntervalHours: Int = 6,
     val lastBackgroundSyncMillis: Long? = null,
+    val notificationsEnabled: Boolean = false,
+    val notifyGoalReached: Boolean = true,
+    val notifyBackgroundSync: Boolean = true,
+    val lastStepGoalNotifiedDateIso: String? = null,
     val profile: UserProfile = UserProfile()
 )
 
@@ -65,6 +69,10 @@ class UserPreferencesRepository(private val context: Context) {
         val BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("background_sync_enabled")
         val SYNC_INTERVAL_HOURS = intPreferencesKey("sync_interval_hours")
         val LAST_BACKGROUND_SYNC_MILLIS = longPreferencesKey("last_background_sync_millis")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val NOTIFY_GOAL_REACHED = booleanPreferencesKey("notify_goal_reached")
+        val NOTIFY_BACKGROUND_SYNC = booleanPreferencesKey("notify_background_sync")
+        val LAST_GOAL_NOTIFIED_DATE = stringPreferencesKey("last_goal_notified_date")
 
         val PROFILE_NAME = stringPreferencesKey("profile_name")
         val PROFILE_AGE = intPreferencesKey("profile_age")
@@ -103,6 +111,10 @@ class UserPreferencesRepository(private val context: Context) {
             backgroundSyncEnabled = prefs[Keys.BACKGROUND_SYNC_ENABLED] ?: false,
             syncIntervalHours = (prefs[Keys.SYNC_INTERVAL_HOURS] ?: 6).coerceIn(1, 24),
             lastBackgroundSyncMillis = prefs[Keys.LAST_BACKGROUND_SYNC_MILLIS],
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: false,
+            notifyGoalReached = prefs[Keys.NOTIFY_GOAL_REACHED] ?: true,
+            notifyBackgroundSync = prefs[Keys.NOTIFY_BACKGROUND_SYNC] ?: true,
+            lastStepGoalNotifiedDateIso = prefs[Keys.LAST_GOAL_NOTIFIED_DATE],
             profile = profile
         )
     }
@@ -164,5 +176,21 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setLastBackgroundSyncMillis(millis: Long) {
         context.dataStore.edit { it[Keys.LAST_BACKGROUND_SYNC_MILLIS] = millis }
+    }
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotifyGoalReached(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NOTIFY_GOAL_REACHED] = enabled }
+    }
+
+    suspend fun setNotifyBackgroundSync(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NOTIFY_BACKGROUND_SYNC] = enabled }
+    }
+
+    suspend fun setLastStepGoalNotifiedDateIso(dateIso: String) {
+        context.dataStore.edit { it[Keys.LAST_GOAL_NOTIFIED_DATE] = dateIso }
     }
 }

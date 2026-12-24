@@ -44,6 +44,30 @@ class HealthSyncWorker(
                 originLabel = "Background"
             )
             container.preferences.setLastBackgroundSyncMillis(res.timestampMillis)
+
+            if (prefs.notificationsEnabled) {
+                if (prefs.notifyBackgroundSync && res.recordsSynced > 0) {
+                    val workoutMatch = Regex("\\((\\d+) workout").find(res.message)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                    com.example.data.notifications.QoreNotificationHelper.postSyncSummary(
+                        context = applicationContext,
+                        recordsSynced = res.recordsSynced,
+                        workoutCount = workoutMatch
+                    )
+                }
+                if (prefs.notifyGoalReached) {
+                    val todayIso = java.time.LocalDate.now().toString()
+                    val todaySteps = container.healthRepository.getTodayStepCount(todayIso, prefs.selectedSource)
+                    if (todaySteps != null && todaySteps >= prefs.stepGoal && prefs.lastStepGoalNotifiedDateIso != todayIso) {
+                        com.example.data.notifications.QoreNotificationHelper.postStepGoalReached(
+                            context = applicationContext,
+                            steps = todaySteps,
+                            goal = prefs.stepGoal
+                        )
+                        container.preferences.setLastStepGoalNotifiedDateIso(todayIso)
+                    }
+                }
+            }
+
             if (res.status == com.example.data.model.SyncStatus.ERROR && runAttemptCount < 2) {
                 Result.retry()
             } else {

@@ -277,4 +277,44 @@ class QorePulseUnitTest {
         assertEquals(150.0, enriched.avgHeartRateBpm!!, 0.01)
         assertEquals(160.0, enriched.maxHeartRateBpm!!, 0.01)
     }
+
+    @Test
+    fun workoutAnalytics_hrZonesAndPaceFormatting() {
+        val profile = com.example.data.prefs.UserProfile(
+            name = "Test",
+            age = 25,
+            sex = com.example.data.prefs.BiologicalSex.MALE,
+            heightCm = 175.0,
+            weightKg = 70.0,
+            focus = com.example.data.prefs.FitnessFocus.ACTIVITY,
+            onboardingCompleted = true
+        )
+        val zones = com.example.data.model.ProfileAnalyzer.calculate(profile).hrZones
+
+        // Empty HR samples return empty list (never invented)
+        assertTrue(HealthRepository.computeHrZonePercentages(emptyList(), zones).isEmpty())
+
+        // Samples across below-Z1, mid, and above-Z5 clamp properly and sum to 1.0
+        val bpmSamples = listOf(80.0, 120.0, 145.0, 175.0, 210.0)
+        val shares = HealthRepository.computeHrZonePercentages(bpmSamples, zones)
+        assertEquals(zones.size, shares.size)
+        assertEquals(1.0f, shares.sumOf { it.second.toDouble() }.toFloat(), 0.001f)
+
+        // Pace/speed returns null when distance or duration missing/trivial
+        assertNull(HealthRepository.formatWorkoutPaceOrSpeed("Running", 30, null, UnitSystem.METRIC))
+        assertNull(HealthRepository.formatWorkoutPaceOrSpeed("Running", 30, 40.0, UnitSystem.METRIC))
+        assertNull(HealthRepository.formatWorkoutPaceOrSpeed("Running", 0, 5000.0, UnitSystem.METRIC))
+
+        val runPace = HealthRepository.formatWorkoutPaceOrSpeed("Running", 25, 5000.0, UnitSystem.METRIC)
+        assertEquals("Avg pace", runPace?.first)
+        assertEquals("5:00 /km", runPace?.second)
+
+        val cycleSpeed = HealthRepository.formatWorkoutPaceOrSpeed("Cycling", 60, 24000.0, UnitSystem.METRIC)
+        assertEquals("Avg speed", cycleSpeed?.first)
+        assertEquals("24.0 km/h", cycleSpeed?.second)
+
+        val runPaceImperial = HealthRepository.formatWorkoutPaceOrSpeed("Running", 30, 4828.032, UnitSystem.IMPERIAL)
+        assertEquals("Avg pace", runPaceImperial?.first)
+        assertEquals("10:00 /mi", runPaceImperial?.second)
+    }
 }

@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
@@ -111,6 +113,10 @@ fun DevicesScreen(
     onDisconnectBle: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetUnitSystem: (UnitSystem) -> Unit,
+    notificationsGranted: Boolean,
+    onToggleNotifications: (Boolean) -> Unit,
+    onToggleNotifyGoal: (Boolean) -> Unit,
+    onToggleNotifySync: (Boolean) -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
     onClearArchive: () -> Unit
@@ -751,6 +757,125 @@ fun DevicesScreen(
                                     text = "Pebble Qore 2 (PFB21) has no public BLE SDK. Standard profiles (0x180F Battery, 0x180A Device Info, 0x180D HR) are read directly when exposed; historical steps, sleep, HRV, SpO₂ and temp sync reliably through Health Connect.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = c.inkMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Opt-in Local Notifications ───────────────────────────────────
+            item {
+                val notifActive = preferences.notificationsEnabled && notificationsGranted
+                Surface(
+                    color = c.card,
+                    shape = RoundedCornerShape(26.dp),
+                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(if (notifActive) c.emeraldBg else c.ghostTrack)
+                                ) {
+                                    Icon(
+                                        imageVector = if (notifActive) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                        contentDescription = null,
+                                        tint = if (notifActive) AccentEmerald else c.inkMuted,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Notifications",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = c.ink
+                                    )
+                                    val statusText = when {
+                                        notifActive -> "Active · Local alerts only"
+                                        preferences.notificationsEnabled && !notificationsGranted -> "Permission needed — toggle to allow"
+                                        else -> "Off · Optional sync & goal alerts"
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (notifActive) AccentEmerald else c.inkMuted
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = notifActive,
+                                onCheckedChange = onToggleNotifications,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = c.onActivePill,
+                                    checkedTrackColor = AccentEmerald
+                                ),
+                                modifier = Modifier.testTag("devices_notifications_switch")
+                            )
+                        }
+
+                        if (notifActive) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            HorizontalDivider(color = c.outline.copy(alpha = 0.55f))
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Background sync summary", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                    Text(
+                                        text = "Quiet note when new records archive in background",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.inkMuted
+                                    )
+                                }
+                                Switch(
+                                    checked = preferences.notifyBackgroundSync,
+                                    onCheckedChange = onToggleNotifySync,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = c.onActivePill,
+                                        checkedTrackColor = AccentSteps
+                                    ),
+                                    modifier = Modifier.testTag("devices_notify_sync_switch")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Daily step goal reached", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                    Text(
+                                        text = "Once per day when synced steps hit your target",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.inkMuted
+                                    )
+                                }
+                                Switch(
+                                    checked = preferences.notifyGoalReached,
+                                    onCheckedChange = onToggleNotifyGoal,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = c.onActivePill,
+                                        checkedTrackColor = AccentEmerald
+                                    ),
+                                    modifier = Modifier.testTag("devices_notify_goal_switch")
                                 )
                             }
                         }

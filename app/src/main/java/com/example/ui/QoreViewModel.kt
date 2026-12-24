@@ -62,9 +62,23 @@ data class HomeUiState(
     val availableMetricsCount: Int = 0
 )
 
+data class WorkoutDetailState(
+    val workout: WorkoutSessionEntity,
+    val hrBpmValues: List<Double> = emptyList(),
+    val zoneShares: List<Pair<com.example.data.model.HeartRateZone, Float>> = emptyList(),
+    val paceOrSpeed: Pair<String, String>? = null,
+    val isLoading: Boolean = false
+)
+
 data class ActivityTabState(
     val totals: ActivityTotals = ActivityTotals(),
     val prevTotals: ActivityTotals = ActivityTotals(),
+    val prevWorkoutCount: Int = 0,
+    val avgDailySteps: Double? = null,
+    val bestDayDateIso: String? = null,
+    val bestDaySteps: Long? = null,
+    val totalWorkoutMinutes: Int = 0,
+    val totalWorkoutCaloriesKcal: Double? = null,
     val stepsSeries: List<MetricSeriesPoint> = emptyList(),
     val caloriesSeries: List<MetricSeriesPoint> = emptyList(),
     val distanceSeries: List<MetricSeriesPoint> = emptyList(),
@@ -107,6 +121,12 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _requestBackgroundPermissionEvent = MutableSharedFlow<Unit>()
     val requestBackgroundPermissionEvent: SharedFlow<Unit> = _requestBackgroundPermissionEvent.asSharedFlow()
+
+    private val _requestNotificationPermissionEvent = MutableSharedFlow<Unit>()
+    val requestNotificationPermissionEvent: SharedFlow<Unit> = _requestNotificationPermissionEvent.asSharedFlow()
+
+    private val _selectedWorkoutDetail = MutableStateFlow<WorkoutDetailState?>(null)
+    val selectedWorkoutDetail: StateFlow<WorkoutDetailState?> = _selectedWorkoutDetail.asStateFlow()
 
     private val _preferencesLoaded = MutableStateFlow(false)
     val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
@@ -257,9 +277,22 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 repo.observeActivities(prevBounds, src),
                 repo.observeWorkouts(bounds, src)
             ) { rows, prevRows, workouts ->
+                val totals = HealthRepository.aggregateActivityTotals(rows)
+                val byDateSteps = rows.groupBy { it.dateIso }
+                    .mapNotNull { (dateIso, list) ->
+                        list.mapNotNull { it.steps }.maxOrNull()?.let { dateIso to it }
+                    }
+                val bestDay = byDateSteps.maxByOrNull { it.second }
+                val avgSteps = if (byDateSteps.isNotEmpty()) byDateSteps.map { it.second }.average() else null
+                val workoutCalValues = workouts.mapNotNull { it.activeCaloriesKcal }
                 ActivityTabState(
-                    totals = HealthRepository.aggregateActivityTotals(rows),
+                    totals = totals,
                     prevTotals = HealthRepository.aggregateActivityTotals(prevRows),
+                    avgDailySteps = avgSteps,
+                    bestDayDateIso = bestDay?.first,
+                    bestDaySteps = bestDay?.second,
+                    totalWorkoutMinutes = workouts.sumOf { it.durationMinutes },
+                    totalWorkoutCaloriesKcal = if (workoutCalValues.isNotEmpty()) workoutCalValues.sum() else null,
                     stepsSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.steps?.toDouble() },
                     caloriesSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.activeCaloriesKcal ?: it.totalCaloriesKcal },
                     distanceSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.distanceMeters },
@@ -491,6 +524,96 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
             _isSyncing.value = false
             _snackbarEvents.emit(result.message)
+        }
+    }
+
+    fun openWorkoutDetail(workout: WorkoutSessionEntity) {
+        val initialPace = HealthRepository.formatWorkoutPaceOrSpeed(
+            exerciseLabel = workout.exerciseLabel,
+            durationMinutes = workout.durationMinutes,
+            distanceMeters = workout.distanceMeters,
+            unitSystem = preferences.value.unitSystem
+        )
+        _selectedWorkoutDetail.value = WorkoutDetailState(
+            workout = workout,
+            paceOrSpeed = initialPace,
+            isLoading = true
+        )
+        viewModelScope.launch {
+            val samples = repo.getHeartRateForWorkout(
+                startMillis = workout.startEpochMillis,
+                endMillis = workout.endEpochMillis,
+                source = workout.sourcePackage
+            ).ifEmpty {
+                // Fall back to any HR source overlapping this exact workout session window
+                repo.getHeartRateForWorkout(
+                    startMillis = workout.startEpochMillis,
+                    endMillis = workout.endEpochMillis,
+                    source = null
+                )
+            }
+            val bpmList = samples.map { it.value }
+            val zones = HealthRepository.computeHrZonePercentages(
+                hrBpmValues = bpmList,
+                zones = profileMetrics.value.hrZones
+            )
+            _selectedWorkoutDetail.value = WorkoutDetailState(
+                workout = workout,
+                hrBpmValues = bpmList,
+                zoneShares = zones,
+                paceOrSpeed = initialPace,
+                isLoading = false
+            )
+        }
+    }
+
+    fun closeWorkoutDetail() {
+        _selectedWorkoutDetail.value = null
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean, hasPermission: Boolean) {
+        viewModelScope.launch {
+            if (!enabled) {
+                prefsRepo.setNotificationsEnabled(false)
+                _snackbarEvents.emit("Notifications paused.")
+            } else if (!hasPermission) {
+                _requestNotificationPermissionEvent.emit(Unit)
+            } else {
+                prefsRepo.setNotificationsEnabled(true)
+                _snackbarEvents.emit("Local notifications enabled.")
+            }
+        }
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setNotificationsEnabled(granted)
+            _snackbarEvents.emit(
+                if (granted) "Notifications enabled for sync & daily goals."
+                else "Notification permission was denied."
+            )
+        }
+    }
+
+    fun setNotifyGoalReached(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setNotifyGoalReached(enabled) }
+    }
+
+    fun setNotifyBackgroundSync(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setNotifyBackgroundSync(enabled) }
+    }
+
+    fun checkAndNotifyGoalReached(context: android.content.Context) {
+        viewModelScope.launch {
+            val prefs = preferences.value
+            if (!prefs.notificationsEnabled || !prefs.notifyGoalReached) return@launch
+            val todayIso = LocalDate.now().toString()
+            if (prefs.lastStepGoalNotifiedDateIso == todayIso) return@launch
+            val steps = repo.getTodayStepCount(todayIso, prefs.selectedSource) ?: return@launch
+            if (steps >= prefs.stepGoal) {
+                com.example.data.notifications.QoreNotificationHelper.postStepGoalReached(context, steps, prefs.stepGoal)
+                prefsRepo.setLastStepGoalNotifiedDateIso(todayIso)
+            }
         }
     }
 

@@ -1,5 +1,7 @@
 package com.example
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -57,8 +59,10 @@ import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppTab
 import com.example.data.model.HealthConnectAvailability
+import com.example.data.notifications.QoreNotificationHelper
 import com.example.ui.QoreViewModel
 import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.components.WorkoutDetailSheet
 import com.example.ui.screens.ActivityScreen
 import com.example.ui.screens.DevicesScreen
 import com.example.ui.screens.HomeScreen
@@ -122,14 +126,35 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
     val activityState by viewModel.activityTabState.collectAsStateWithLifecycle()
     val sleepState by viewModel.sleepTabState.collectAsStateWithLifecycle()
     val vitalsState by viewModel.vitalsTabState.collectAsStateWithLifecycle()
+    val selectedWorkoutDetail by viewModel.selectedWorkoutDetail.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showCustomDateDialog by remember { mutableStateOf(false) }
     var didAutoSyncOnLaunch by remember { mutableStateOf(false) }
+    var notificationsGranted by remember {
+        mutableStateOf(QoreNotificationHelper.hasNotificationPermission(context))
+    }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    // Re-check POST_NOTIFICATIONS when returning to Devices tab or resuming app
+    LaunchedEffect(selectedTab) {
+        notificationsGranted = QoreNotificationHelper.hasNotificationPermission(context)
+    }
+
+    // Trigger deduplicated step goal notification when synced today steps hit goal
+    LaunchedEffect(
+        homeState.todayActivity.steps,
+        prefs.notificationsEnabled,
+        prefs.notifyGoalReached,
+        prefs.stepGoal
+    ) {
+        if (prefs.notificationsEnabled && prefs.notifyGoalReached && notificationsGranted) {
+            viewModel.checkAndNotifyGoalReached(context)
         }
     }
 
@@ -145,10 +170,28 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         viewModel.onBackgroundPermissionResult(granted)
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        notificationsGranted = granted || QoreNotificationHelper.hasNotificationPermission(context)
+        viewModel.onNotificationPermissionResult(notificationsGranted)
+    }
+
     LaunchedEffect(Unit) {
         viewModel.requestBackgroundPermissionEvent.collect {
             if (hcAvailability == HealthConnectAvailability.AVAILABLE) {
                 hcBackgroundPermissionLauncher.launch(setOf(viewModel.backgroundReadPermission))
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.requestNotificationPermissionEvent.collect {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                notificationsGranted = true
+                viewModel.onNotificationPermissionResult(true)
             }
         }
     }
@@ -333,7 +376,10 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                             onSelectMode = { viewModel.selectRangeMode(it) },
                             onShiftPeriod = { viewModel.shiftPeriod(it) },
                             onOpenCustomPicker = { showCustomDateDialog = true },
-                            onAdjustGoal = { viewModel.adjustStepGoal(it) }
+                            onAdjustGoal = { viewModel.adjustStepGoal(it) },
+                            onWorkoutClick = { viewModel.openWorkoutDetail(it) },
+                            onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
+                            onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
                         )
                         AppTab.SLEEP -> SleepScreen(
                             state = sleepState,
@@ -343,7 +389,9 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                             onSelectMode = { viewModel.selectRangeMode(it) },
                             onShiftPeriod = { viewModel.shiftPeriod(it) },
                             onOpenCustomPicker = { showCustomDateDialog = true },
-                            onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) }
+                            onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) },
+                            onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
+                            onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
                         )
                         AppTab.VITALS -> VitalsScreen(
                             state = vitalsState,
@@ -390,6 +438,15 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                             onDisconnectBle = { viewModel.disconnectBleDevice() },
                             onSetThemeMode = { viewModel.setThemeMode(it) },
                             onSetUnitSystem = { viewModel.setUnitSystem(it) },
+                            notificationsGranted = notificationsGranted,
+                            onToggleNotifications = { enabled ->
+                                viewModel.setNotificationsEnabled(
+                                    enabled = enabled,
+                                    hasPermission = QoreNotificationHelper.hasNotificationPermission(context)
+                                )
+                            },
+                            onToggleNotifyGoal = { viewModel.setNotifyGoalReached(it) },
+                            onToggleNotifySync = { viewModel.setNotifyBackgroundSync(it) },
                             onExportCsv = { csvExportLauncher.launch("qorepulse_export.csv") },
                             onExportJson = { jsonExportLauncher.launch("qorepulse_export.json") },
                             onClearArchive = { viewModel.clearLocalArchive() }
@@ -458,5 +515,13 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                 modifier = Modifier.weight(1f, fill = false)
             )
         }
+    }
+
+    selectedWorkoutDetail?.let { detail ->
+        WorkoutDetailSheet(
+            detail = detail,
+            unitSystem = prefs.unitSystem,
+            onDismiss = { viewModel.closeWorkoutDetail() }
+        )
     }
 }
