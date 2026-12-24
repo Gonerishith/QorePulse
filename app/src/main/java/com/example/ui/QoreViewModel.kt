@@ -1,0 +1,592 @@
+package com.example.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.AppContainer
+import com.example.data.ble.BleUiState
+import com.example.data.ble.ScannedBleDevice
+import com.example.data.db.BleDeviceEntity
+import com.example.data.db.DailyActivityEntity
+import com.example.data.db.SyncLogEntity
+import com.example.data.db.VitalSampleEntity
+import com.example.data.db.WorkoutSessionEntity
+import com.example.data.health.BackgroundSyncStatus
+import com.example.data.health.HealthPermissionState
+import com.example.data.model.ActivityTotals
+import com.example.data.model.AppTab
+import com.example.data.model.DateRangeBounds
+import com.example.data.model.HealthConnectAvailability
+import com.example.data.model.HeartRate24hData
+import com.example.data.model.MetricSeriesPoint
+import com.example.data.model.ProfileAnalyzer
+import com.example.data.model.ProfileMetrics
+import com.example.data.model.RangeMode
+import com.example.data.model.SleepSummary
+import com.example.data.model.SyncResult
+import com.example.data.model.UnitSystem
+import com.example.data.model.VitalSummary
+import com.example.data.model.VitalType
+import com.example.data.prefs.AppPreferences
+import com.example.data.prefs.UserProfile
+import com.example.data.repository.ArchiveStats
+import com.example.data.repository.HealthRepository
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+data class HomeUiState(
+    val today: LocalDate = LocalDate.now(),
+    val todayActivity: ActivityTotals = ActivityTotals(),
+    val latestSleep: SleepSummary? = null,
+    val latestRestingHr: Double? = null,
+    val latestHrv: Double? = null,
+    val latestSpO2: Double? = null,
+    val latestTempCelsius: Double? = null,
+    val latestTempIsDelta: Boolean = false,
+    val weekStepsSeries: List<MetricSeriesPoint> = emptyList(),
+    val availableMetricsCount: Int = 0
+)
+
+data class ActivityTabState(
+    val totals: ActivityTotals = ActivityTotals(),
+    val prevTotals: ActivityTotals = ActivityTotals(),
+    val stepsSeries: List<MetricSeriesPoint> = emptyList(),
+    val caloriesSeries: List<MetricSeriesPoint> = emptyList(),
+    val distanceSeries: List<MetricSeriesPoint> = emptyList(),
+    val rows: List<DailyActivityEntity> = emptyList(),
+    val workouts: List<WorkoutSessionEntity> = emptyList()
+)
+
+data class SleepTabState(
+    val sessions: List<SleepSummary> = emptyList(),
+    val latest: SleepSummary? = null,
+    val avgDurationMinutes: Int? = null,
+    val prevAvgDurationMinutes: Int? = null,
+    val durationSeries: List<MetricSeriesPoint> = emptyList()
+)
+
+data class VitalsTabState(
+    val summaries: Map<VitalType, VitalSummary> = emptyMap(),
+    val heartRateSamples: List<VitalSampleEntity> = emptyList(),
+    val heartRate24h: HeartRate24hData = HeartRate24hData(LocalDate.now()),
+    val restingHrSeries: List<MetricSeriesPoint> = emptyList(),
+    val hrvSeries: List<MetricSeriesPoint> = emptyList(),
+    val spo2Series: List<MetricSeriesPoint> = emptyList(),
+    val tempSeries: List<MetricSeriesPoint> = emptyList()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class QoreViewModel(private val container: AppContainer) : ViewModel() {
+
+    private val repo = container.healthRepository
+    private val prefsRepo = container.preferences
+    private val syncScheduler = container.healthSyncScheduler
+    val bleRepo = container.bleRepository
+    private val exportRepo = container.exportRepository
+
+    val backgroundSyncStatus: StateFlow<BackgroundSyncStatus> = syncScheduler.periodicStatus
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BackgroundSyncStatus())
+
+    private val _permissionState = MutableStateFlow(HealthPermissionState(availability = repo.healthConnect.checkAvailability()))
+    val permissionState: StateFlow<HealthPermissionState> = _permissionState.asStateFlow()
+
+    private val _requestBackgroundPermissionEvent = MutableSharedFlow<Unit>()
+    val requestBackgroundPermissionEvent: SharedFlow<Unit> = _requestBackgroundPermissionEvent.asSharedFlow()
+
+    private val _preferencesLoaded = MutableStateFlow(false)
+    val preferencesLoaded: StateFlow<Boolean> = _preferencesLoaded.asStateFlow()
+
+    val preferences: StateFlow<AppPreferences> = prefsRepo.preferences
+        .onEach { _preferencesLoaded.value = true }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
+
+    val profileMetrics: StateFlow<ProfileMetrics> = preferences
+        .map { ProfileAnalyzer.calculate(it.profile) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            ProfileAnalyzer.calculate(UserProfile())
+        )
+
+    private val _isEditingProfile = MutableStateFlow(false)
+    val isEditingProfile: StateFlow<Boolean> = _isEditingProfile.asStateFlow()
+
+    private val _autoSyncPromptEvent = MutableSharedFlow<Unit>()
+    val autoSyncPromptEvent: SharedFlow<Unit> = _autoSyncPromptEvent.asSharedFlow()
+
+    private val _selectedTab = MutableStateFlow(AppTab.HOME)
+    val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    private val _rangeMode = MutableStateFlow(RangeMode.WEEK)
+    val rangeMode: StateFlow<RangeMode> = _rangeMode.asStateFlow()
+
+    private val _anchorDate = MutableStateFlow(LocalDate.now())
+    val anchorDate: StateFlow<LocalDate> = _anchorDate.asStateFlow()
+
+    private val _customBounds = MutableStateFlow<DateRangeBounds?>(null)
+    val customBounds: StateFlow<DateRangeBounds?> = _customBounds.asStateFlow()
+
+    val currentBounds: StateFlow<DateRangeBounds> = combine(
+        _rangeMode, _anchorDate, _customBounds
+    ) { mode, anchor, custom ->
+        HealthRepository.boundsFor(mode, anchor, custom)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        HealthRepository.boundsFor(RangeMode.WEEK, LocalDate.now(), null)
+    )
+
+    private val _hcAvailability = MutableStateFlow(repo.healthConnect.checkAvailability())
+    val hcAvailability: StateFlow<HealthConnectAvailability> = _hcAvailability.asStateFlow()
+
+    private val _grantedPermissions = MutableStateFlow<Set<String>>(emptySet())
+    val grantedPermissions: StateFlow<Set<String>> = _grantedPermissions.asStateFlow()
+
+    val requiredPermissions: Set<String> = repo.healthConnect.readPermissions
+    val backgroundReadPermission: String = repo.healthConnect.backgroundReadPermission
+
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _lastSyncResult = MutableStateFlow<SyncResult?>(null)
+    val lastSyncResult: StateFlow<SyncResult?> = _lastSyncResult.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>()
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    val distinctSources: StateFlow<List<String>> = repo.distinctSources
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentSyncLogs: StateFlow<List<SyncLogEntity>> = repo.recentSyncLogs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savedBleDevices: StateFlow<List<BleDeviceEntity>> = repo.bleDevices
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bleState: StateFlow<BleUiState> = bleRepo.state
+
+    val archiveStats: StateFlow<ArchiveStats> = combine(
+        repo.activityRowCount,
+        repo.sleepRowCount,
+        repo.vitalRowCount,
+        repo.workoutRowCount,
+        repo.earliestActivityDate
+    ) { a, s, v, w, earliest ->
+        ArchiveStats(a, s, v, w, earliest)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ArchiveStats())
+
+    // ── Reactive Home State ───────────────────────────────────────────────────
+    private val selectedSourceFlow = preferences.flatMapLatest { MutableStateFlow(it.selectedSource) }
+
+    val homeState: StateFlow<HomeUiState> = selectedSourceFlow.flatMapLatest { source ->
+        val today = LocalDate.now()
+        val weekStart = today.minusDays(6)
+        val weekBounds = DateRangeBounds(weekStart, today)
+        combine(
+            repo.observeActivities(weekBounds, source),
+            repo.observeSleepSummaries(DateRangeBounds(today.minusDays(2), today), source),
+            repo.observeVitals(DateRangeBounds(today.minusDays(2), today), source)
+        ) { weekActs, sleeps, vitals ->
+            val todayRows = weekActs.filter { it.dateIso == today.toString() }
+            val todayTotals = HealthRepository.aggregateActivityTotals(todayRows)
+            val latestSleep = sleeps.firstOrNull()
+            val vitalMap = HealthRepository.summarizeVitals(vitals)
+            val rhr = vitalMap[VitalType.RESTING_HR]?.latestValue
+            val hrv = vitalMap[VitalType.HRV_RMSSD]?.latestValue
+            val spo2 = vitalMap[VitalType.SPO2]?.latestValue
+            val skinDelta = vitalMap[VitalType.SKIN_TEMP_DELTA]?.latestValue
+            val bodyTemp = vitalMap[VitalType.BODY_TEMP]?.latestValue
+            val tempVal = bodyTemp ?: skinDelta
+            val tempIsDelta = bodyTemp == null && skinDelta != null
+
+            val series = HealthRepository.buildActivitySeries(
+                rows = weekActs,
+                mode = RangeMode.WEEK,
+                bounds = weekBounds,
+                selector = { it.steps?.toDouble() }
+            )
+            val count = listOfNotNull(
+                todayTotals.steps,
+                todayTotals.distanceMeters,
+                todayTotals.activeCaloriesKcal,
+                latestSleep,
+                rhr,
+                hrv,
+                spo2,
+                tempVal
+            ).size
+
+            HomeUiState(
+                today = today,
+                todayActivity = todayTotals,
+                latestSleep = latestSleep,
+                latestRestingHr = rhr,
+                latestHrv = hrv,
+                latestSpO2 = spo2,
+                latestTempCelsius = tempVal,
+                latestTempIsDelta = tempIsDelta,
+                weekStepsSeries = series,
+                availableMetricsCount = count
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
+
+    // ── Reactive Activity Tab State ───────────────────────────────────────────
+    val activityTabState: StateFlow<ActivityTabState> = combine(
+        _rangeMode, currentBounds, selectedSourceFlow
+    ) { mode, bounds, src -> Triple(mode, bounds, src) }
+        .flatMapLatest { (mode, bounds, src) ->
+            val prevBounds = HealthRepository.previousBounds(mode, bounds)
+            combine(
+                repo.observeActivities(bounds, src),
+                repo.observeActivities(prevBounds, src),
+                repo.observeWorkouts(bounds, src)
+            ) { rows, prevRows, workouts ->
+                ActivityTabState(
+                    totals = HealthRepository.aggregateActivityTotals(rows),
+                    prevTotals = HealthRepository.aggregateActivityTotals(prevRows),
+                    stepsSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.steps?.toDouble() },
+                    caloriesSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.activeCaloriesKcal ?: it.totalCaloriesKcal },
+                    distanceSeries = HealthRepository.buildActivitySeries(rows, mode, bounds) { it.distanceMeters },
+                    rows = rows.sortedByDescending { it.dateIso },
+                    workouts = workouts
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ActivityTabState())
+
+    // ── Reactive Sleep Tab State ──────────────────────────────────────────────
+    val sleepTabState: StateFlow<SleepTabState> = combine(
+        _rangeMode, currentBounds, selectedSourceFlow
+    ) { mode, bounds, src -> Triple(mode, bounds, src) }
+        .flatMapLatest { (mode, bounds, src) ->
+            val prevBounds = HealthRepository.previousBounds(mode, bounds)
+            combine(
+                repo.observeSleepSummaries(bounds, src),
+                repo.observeSleepSummaries(prevBounds, src)
+            ) { sessions, prevSessions ->
+                val avg = if (sessions.isNotEmpty()) sessions.map { it.totalMinutes }.average().toInt() else null
+                val prevAvg = if (prevSessions.isNotEmpty()) prevSessions.map { it.totalMinutes }.average().toInt() else null
+                val byDate = sessions.groupBy { it.dateIso }
+                val series = if (mode == RangeMode.WEEK) {
+                    (0..6).map { offset ->
+                        val d = bounds.start.plusDays(offset.toLong())
+                        val list = byDate[d.toString()].orEmpty()
+                        MetricSeriesPoint(
+                            key = d.toString(),
+                            label = d.dayOfWeek.name.take(1),
+                            subLabel = d.toString(),
+                            value = if (list.isNotEmpty()) list.maxOf { it.totalMinutes }.toDouble() else null,
+                            date = d
+                        )
+                    }
+                } else {
+                    sessions.reversed().map { s ->
+                        MetricSeriesPoint(
+                            key = s.sessionId,
+                            label = s.dateIso.takeLast(2),
+                            subLabel = s.dateIso,
+                            value = s.totalMinutes.toDouble()
+                        )
+                    }
+                }
+                SleepTabState(
+                    sessions = sessions,
+                    latest = sessions.firstOrNull(),
+                    avgDurationMinutes = avg,
+                    prevAvgDurationMinutes = prevAvg,
+                    durationSeries = series
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SleepTabState())
+
+    // ── Reactive Vitals Tab State ─────────────────────────────────────────────
+    val vitalsTabState: StateFlow<VitalsTabState> = combine(
+        currentBounds, selectedSourceFlow
+    ) { bounds, src -> bounds to src }
+        .flatMapLatest { (bounds, src) ->
+            repo.observeVitals(bounds, src).combine(MutableStateFlow(Unit)) { samples, _ ->
+                val summaries = HealthRepository.summarizeVitals(samples)
+                fun toSeries(type: VitalType): List<MetricSeriesPoint> =
+                    samples.filter { it.metricType == type.name }
+                        .groupBy { it.dateIso }
+                        .toSortedMap()
+                        .map { (dateIso, dayList) ->
+                            MetricSeriesPoint(
+                                key = "${type.name}_$dateIso",
+                                label = dateIso.takeLast(2),
+                                subLabel = dateIso,
+                                value = dayList.map { it.value }.average()
+                            )
+                        }
+                val hrSamples = samples.filter { it.metricType == VitalType.HEART_RATE.name }
+                val rhrSamples = samples.filter { it.metricType == VitalType.RESTING_HR.name }
+                VitalsTabState(
+                    summaries = summaries,
+                    heartRateSamples = hrSamples,
+                    heartRate24h = HealthRepository.buildHeartRate24h(
+                        hrSamples = hrSamples,
+                        restingHrSamples = rhrSamples,
+                        preferredDate = bounds.end
+                    ),
+                    restingHrSeries = toSeries(VitalType.RESTING_HR),
+                    hrvSeries = toSeries(VitalType.HRV_RMSSD),
+                    spo2Series = toSeries(VitalType.SPO2),
+                    tempSeries = toSeries(VitalType.BODY_TEMP).ifEmpty { toSeries(VitalType.SKIN_TEMP_DELTA) }
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VitalsTabState())
+
+    init {
+        refreshHealthConnectStatus()
+    }
+
+    fun selectTab(tab: AppTab) {
+        _selectedTab.value = tab
+    }
+
+    fun selectRangeMode(mode: RangeMode) {
+        _rangeMode.value = mode
+    }
+
+    fun shiftPeriod(forward: Boolean) {
+        val step = if (forward) 1L else -1L
+        _anchorDate.value = when (_rangeMode.value) {
+            RangeMode.DAY -> _anchorDate.value.plusDays(step)
+            RangeMode.WEEK -> _anchorDate.value.plusWeeks(step)
+            RangeMode.MONTH -> _anchorDate.value.plusMonths(step)
+            RangeMode.YEAR -> _anchorDate.value.plusYears(step)
+            RangeMode.CUSTOM -> _anchorDate.value
+        }
+    }
+
+    fun setCustomRange(start: LocalDate, end: LocalDate) {
+        val (s, e) = if (start.isAfter(end)) end to start else start to end
+        _customBounds.value = DateRangeBounds(s, e)
+        _rangeMode.value = RangeMode.CUSTOM
+    }
+
+    fun refreshHealthConnectStatus() {
+        viewModelScope.launch {
+            val state = repo.healthConnect.getPermissionState()
+            _permissionState.value = state
+            _hcAvailability.value = state.availability
+            _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
+            reconcileBackgroundSchedule(state)
+        }
+    }
+
+    private fun reconcileBackgroundSchedule(state: HealthPermissionState) {
+        val prefs = preferences.value
+        if (prefs.backgroundSyncEnabled && state.backgroundReadGranted && state.hasAnyForeground) {
+            syncScheduler.schedulePeriodicSync(prefs.syncIntervalHours)
+        } else if (!prefs.backgroundSyncEnabled || !state.backgroundReadGranted) {
+            syncScheduler.cancelPeriodicSync()
+        }
+    }
+
+    fun onHealthPermissionsResult(granted: Set<String>) {
+        viewModelScope.launch {
+            val state = repo.healthConnect.getPermissionState()
+            _permissionState.value = state
+            _hcAvailability.value = state.availability
+            _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
+            if (state.hasAnyForeground) {
+                triggerSync(daysBack = 30L, originLabel = "Manual")
+            } else if (granted.isEmpty()) {
+                _snackbarEvents.emit("Health Connect access was not granted.")
+            }
+        }
+    }
+
+    fun onBackgroundPermissionResult(granted: Set<String>) {
+        viewModelScope.launch {
+            val state = repo.healthConnect.getPermissionState()
+            _permissionState.value = state
+            if (granted.contains(backgroundReadPermission) || state.backgroundReadGranted) {
+                prefsRepo.setBackgroundSyncEnabled(true)
+                syncScheduler.schedulePeriodicSync(preferences.value.syncIntervalHours)
+                _snackbarEvents.emit("Background sync enabled (every ${preferences.value.syncIntervalHours}h).")
+            } else {
+                prefsRepo.setBackgroundSyncEnabled(false)
+                syncScheduler.cancelPeriodicSync()
+                _snackbarEvents.emit("Background read permission was not granted.")
+            }
+        }
+    }
+
+    fun setBackgroundSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            if (!enabled) {
+                prefsRepo.setBackgroundSyncEnabled(false)
+                syncScheduler.cancelPeriodicSync()
+                _snackbarEvents.emit("Background sync paused.")
+                return@launch
+            }
+            val state = repo.healthConnect.getPermissionState()
+            _permissionState.value = state
+            when {
+                state.availability != HealthConnectAvailability.AVAILABLE -> {
+                    _snackbarEvents.emit("Install or update Health Connect first.")
+                }
+                !state.hasAnyForeground -> {
+                    _snackbarEvents.emit("Grant foreground Health Connect permissions first.")
+                }
+                !state.backgroundReadSupported -> {
+                    _snackbarEvents.emit("Background read is not supported by this Health Connect version.")
+                }
+                !state.backgroundReadGranted -> {
+                    _requestBackgroundPermissionEvent.emit(Unit)
+                }
+                else -> {
+                    prefsRepo.setBackgroundSyncEnabled(true)
+                    syncScheduler.schedulePeriodicSync(preferences.value.syncIntervalHours)
+                    _snackbarEvents.emit("Background sync scheduled every ${preferences.value.syncIntervalHours}h.")
+                }
+            }
+        }
+    }
+
+    fun setSyncIntervalHours(hours: Int) {
+        viewModelScope.launch {
+            val clamped = hours.coerceIn(1, 24)
+            prefsRepo.setSyncIntervalHours(clamped)
+            if (preferences.value.backgroundSyncEnabled && _permissionState.value.backgroundReadGranted) {
+                syncScheduler.schedulePeriodicSync(clamped)
+                _snackbarEvents.emit("Background sync updated to every ${clamped}h.")
+            }
+        }
+    }
+
+    fun triggerBackgroundSyncNow() {
+        syncScheduler.enqueueOneTimeSync(daysBack = 7L)
+        viewModelScope.launch {
+            _snackbarEvents.emit("Queued background sync worker for workouts & daily summaries.")
+        }
+    }
+
+    fun triggerSync(daysBack: Long = 30L, originLabel: String = "Manual") {
+        if (_isSyncing.value) return
+        viewModelScope.launch {
+            _isSyncing.value = true
+            val result = repo.syncFromHealthConnect(daysBack, originLabel)
+            _lastSyncResult.value = result
+            val state = repo.healthConnect.getPermissionState()
+            _permissionState.value = state
+            _hcAvailability.value = state.availability
+            _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
+            _isSyncing.value = false
+            _snackbarEvents.emit(result.message)
+        }
+    }
+
+    fun openEditProfile() {
+        _isEditingProfile.value = true
+    }
+
+    fun closeEditProfile() {
+        _isEditingProfile.value = false
+    }
+
+    fun saveUserProfile(
+        profile: UserProfile,
+        unitSystem: UnitSystem,
+        recommendedStepGoal: Int,
+        recommendedSleepMinutes: Int,
+        isFirstTimeOnboarding: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsRepo.saveProfile(
+                profile = profile,
+                stepGoal = recommendedStepGoal,
+                sleepGoalMinutes = recommendedSleepMinutes,
+                unitSystem = unitSystem
+            )
+            _isEditingProfile.value = false
+            if (isFirstTimeOnboarding) {
+                _autoSyncPromptEvent.emit(Unit)
+            } else {
+                _snackbarEvents.emit("Profile updated & targets recalibrated.")
+                if (_grantedPermissions.value.isNotEmpty()) {
+                    triggerSync(daysBack = 30L)
+                }
+            }
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    }
+
+    fun setUnitSystem(unitSystem: UnitSystem) {
+        viewModelScope.launch { prefsRepo.setUnitSystem(unitSystem) }
+    }
+
+    fun setSourceFilter(packageName: String?) {
+        viewModelScope.launch { prefsRepo.setSelectedSource(packageName) }
+    }
+
+    fun adjustStepGoal(delta: Int) {
+        viewModelScope.launch { prefsRepo.setStepGoal(preferences.value.stepGoal + delta) }
+    }
+
+    fun adjustSleepGoal(deltaMinutes: Int) {
+        viewModelScope.launch { prefsRepo.setSleepGoalMinutes(preferences.value.sleepGoalMinutes + deltaMinutes) }
+    }
+
+    fun exportCsv(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { exportRepo.exportToCsv(uri) }
+                .onSuccess { _snackbarEvents.emit("Exported ${it.recordCount} record(s) to CSV.") }
+                .onFailure { _snackbarEvents.emit("CSV export failed: ${it.localizedMessage}") }
+        }
+    }
+
+    fun exportJson(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { exportRepo.exportToJson(uri) }
+                .onSuccess { _snackbarEvents.emit("Exported ${it.recordCount} record(s) to JSON.") }
+                .onFailure { _snackbarEvents.emit("JSON export failed: ${it.localizedMessage}") }
+        }
+    }
+
+    fun clearLocalArchive() {
+        viewModelScope.launch {
+            repo.clearAllHealthArchive()
+            _snackbarEvents.emit("Local health archive cleared.")
+        }
+    }
+
+    // BLE actions
+    fun startBleScan() = bleRepo.startScan()
+    fun stopBleScan() = bleRepo.stopScan()
+    fun connectBleDevice(device: ScannedBleDevice) = bleRepo.connectTo(device)
+    fun disconnectBleDevice() = bleRepo.disconnect()
+
+    override fun onCleared() {
+        bleRepo.stopScan()
+        bleRepo.disconnect()
+        super.onCleared()
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return QoreViewModel(container) as T
+        }
+    }
+}

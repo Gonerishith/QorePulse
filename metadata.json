@@ -1,0 +1,6 @@
+{
+  "name": "QorePulse",
+  "description": "Custom Pebble Qore 2 fitness companion powered by Health Connect, local Room historical archiving, CSV/JSON export, and standard BLE GATT diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

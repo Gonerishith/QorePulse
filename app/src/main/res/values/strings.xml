@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">QorePulse</string>
+    <string name="brand_wordmark">QorePulse</string>
+
+    <!-- Navigation Tabs -->
+    <string name="nav_home">Home</string>
+    <string name="nav_activity">Activity</string>
+    <string name="nav_sleep">Sleep</string>
+    <string name="nav_vitals">Vitals</string>
+    <string name="nav_devices">Devices</string>
+
+    <!-- Common States -->
+    <string name="value_unavailable">—</string>
+    <string name="status_unavailable">Unavailable</string>
+    <string name="action_sync">Sync</string>
+    <string name="action_sync_now">Sync now</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_grant">Connect</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_export_csv">Export CSV</string>
+    <string name="action_export_json">Export JSON</string>
+
+    <!-- Health Connect & Privacy -->
+    <string name="hc_rationale_title">Privacy &amp; Health Connect</string>
+    <string name="hc_rationale_body">QorePulse requests read-only access to Health Connect so it can display and locally archive daily summaries, active workouts, sleep stages, and vital measurements synced by your Pebble Qore 2 or Pebble Halo companion app. Optional background read access lets QorePulse periodically archive new workouts and daily summaries while the app is closed. All health data stays strictly on your device in local storage and is never uploaded to external servers or sold to third parties. You may export or delete your local archive at any time inside Devices.</string>
+</resources>

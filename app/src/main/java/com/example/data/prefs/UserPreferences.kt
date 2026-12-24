@@ -1,0 +1,168 @@
+package com.example.data.prefs
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.UnitSystem
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "qorepulse_prefs")
+
+enum class BiologicalSex(val label: String) {
+    MALE("Male"),
+    FEMALE("Female"),
+    OTHER("Other"),
+    UNSPECIFIED("Prefer not to say")
+}
+
+enum class FitnessFocus(val label: String, val subtitle: String) {
+    GENERAL("Overall Wellness", "Balanced steps, sleep & vitals"),
+    ACTIVITY("Active Fitness", "Higher daily steps & cardio"),
+    SLEEP("Better Sleep", "Recovery & consistent rest"),
+    VITALS("Heart & Vitals", "RHR, HRV, SpO₂ & trends")
+}
+
+data class UserProfile(
+    val name: String = "",
+    val age: Int = 25,
+    val sex: BiologicalSex = BiologicalSex.UNSPECIFIED,
+    val heightCm: Double = 170.0,
+    val weightKg: Double = 70.0,
+    val focus: FitnessFocus = FitnessFocus.GENERAL,
+    val onboardingCompleted: Boolean = false
+)
+
+data class AppPreferences(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val unitSystem: UnitSystem = UnitSystem.METRIC,
+    val selectedSource: String? = null,
+    val stepGoal: Int = 8000,
+    val sleepGoalMinutes: Int = 480,
+    val lastSyncMillis: Long? = null,
+    val backgroundSyncEnabled: Boolean = false,
+    val syncIntervalHours: Int = 6,
+    val lastBackgroundSyncMillis: Long? = null,
+    val profile: UserProfile = UserProfile()
+)
+
+class UserPreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val UNIT_SYSTEM = stringPreferencesKey("unit_system")
+        val SELECTED_SOURCE = stringPreferencesKey("selected_source")
+        val STEP_GOAL = intPreferencesKey("step_goal")
+        val SLEEP_GOAL_MIN = intPreferencesKey("sleep_goal_min")
+        val LAST_SYNC_MILLIS = longPreferencesKey("last_sync_millis")
+        val BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("background_sync_enabled")
+        val SYNC_INTERVAL_HOURS = intPreferencesKey("sync_interval_hours")
+        val LAST_BACKGROUND_SYNC_MILLIS = longPreferencesKey("last_background_sync_millis")
+
+        val PROFILE_NAME = stringPreferencesKey("profile_name")
+        val PROFILE_AGE = intPreferencesKey("profile_age")
+        val PROFILE_SEX = stringPreferencesKey("profile_sex")
+        val PROFILE_HEIGHT_CM = doublePreferencesKey("profile_height_cm")
+        val PROFILE_WEIGHT_KG = doublePreferencesKey("profile_weight_kg")
+        val PROFILE_FOCUS = stringPreferencesKey("profile_focus")
+        val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+    }
+
+    val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs: Preferences ->
+        val profile = UserProfile(
+            name = prefs[Keys.PROFILE_NAME].orEmpty(),
+            age = prefs[Keys.PROFILE_AGE] ?: 25,
+            sex = prefs[Keys.PROFILE_SEX]
+                ?.let { runCatching { BiologicalSex.valueOf(it) }.getOrNull() }
+                ?: BiologicalSex.UNSPECIFIED,
+            heightCm = prefs[Keys.PROFILE_HEIGHT_CM] ?: 170.0,
+            weightKg = prefs[Keys.PROFILE_WEIGHT_KG] ?: 70.0,
+            focus = prefs[Keys.PROFILE_FOCUS]
+                ?.let { runCatching { FitnessFocus.valueOf(it) }.getOrNull() }
+                ?: FitnessFocus.GENERAL,
+            onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
+        )
+        AppPreferences(
+            themeMode = prefs[Keys.THEME_MODE]
+                ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+                ?: ThemeMode.SYSTEM,
+            unitSystem = prefs[Keys.UNIT_SYSTEM]
+                ?.let { runCatching { UnitSystem.valueOf(it) }.getOrNull() }
+                ?: UnitSystem.METRIC,
+            selectedSource = prefs[Keys.SELECTED_SOURCE]?.takeIf { it.isNotBlank() },
+            stepGoal = prefs[Keys.STEP_GOAL] ?: 8000,
+            sleepGoalMinutes = prefs[Keys.SLEEP_GOAL_MIN] ?: 480,
+            lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS],
+            backgroundSyncEnabled = prefs[Keys.BACKGROUND_SYNC_ENABLED] ?: false,
+            syncIntervalHours = (prefs[Keys.SYNC_INTERVAL_HOURS] ?: 6).coerceIn(1, 24),
+            lastBackgroundSyncMillis = prefs[Keys.LAST_BACKGROUND_SYNC_MILLIS],
+            profile = profile
+        )
+    }
+
+    suspend fun saveProfile(
+        profile: UserProfile,
+        stepGoal: Int,
+        sleepGoalMinutes: Int,
+        unitSystem: UnitSystem? = null
+    ) {
+        context.dataStore.edit {
+            it[Keys.PROFILE_NAME] = profile.name.trim()
+            it[Keys.PROFILE_AGE] = profile.age.coerceIn(10, 110)
+            it[Keys.PROFILE_SEX] = profile.sex.name
+            it[Keys.PROFILE_HEIGHT_CM] = profile.heightCm.coerceIn(80.0, 250.0)
+            it[Keys.PROFILE_WEIGHT_KG] = profile.weightKg.coerceIn(25.0, 300.0)
+            it[Keys.PROFILE_FOCUS] = profile.focus.name
+            it[Keys.ONBOARDING_COMPLETED] = true
+            it[Keys.STEP_GOAL] = stepGoal.coerceIn(1000, 50000)
+            it[Keys.SLEEP_GOAL_MIN] = sleepGoalMinutes.coerceIn(240, 720)
+            if (unitSystem != null) it[Keys.UNIT_SYSTEM] = unitSystem.name
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setUnitSystem(unitSystem: UnitSystem) {
+        context.dataStore.edit { it[Keys.UNIT_SYSTEM] = unitSystem.name }
+    }
+
+    suspend fun setSelectedSource(packageName: String?) {
+        context.dataStore.edit {
+            if (packageName.isNullOrBlank()) it.remove(Keys.SELECTED_SOURCE)
+            else it[Keys.SELECTED_SOURCE] = packageName
+        }
+    }
+
+    suspend fun setStepGoal(goal: Int) {
+        context.dataStore.edit { it[Keys.STEP_GOAL] = goal.coerceIn(1000, 50000) }
+    }
+
+    suspend fun setSleepGoalMinutes(minutes: Int) {
+        context.dataStore.edit { it[Keys.SLEEP_GOAL_MIN] = minutes.coerceIn(240, 720) }
+    }
+
+    suspend fun setLastSyncMillis(millis: Long) {
+        context.dataStore.edit { it[Keys.LAST_SYNC_MILLIS] = millis }
+    }
+
+    suspend fun setBackgroundSyncEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BACKGROUND_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun setSyncIntervalHours(hours: Int) {
+        context.dataStore.edit { it[Keys.SYNC_INTERVAL_HOURS] = hours.coerceIn(1, 24) }
+    }
+
+    suspend fun setLastBackgroundSyncMillis(millis: Long) {
+        context.dataStore.edit { it[Keys.LAST_BACKGROUND_SYNC_MILLIS] = millis }
+    }
+}

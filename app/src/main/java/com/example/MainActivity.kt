@@ -1,0 +1,462 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.DirectionsRun
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.DirectionsRun
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.PermissionController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.model.AppTab
+import com.example.data.model.HealthConnectAvailability
+import com.example.ui.QoreViewModel
+import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.screens.ActivityScreen
+import com.example.ui.screens.DevicesScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ProfileSetupScreen
+import com.example.ui.screens.SleepScreen
+import com.example.ui.screens.VitalsScreen
+import com.example.ui.theme.QorePulseTheme
+import com.example.ui.theme.QoreTheme
+import java.time.Instant
+import java.time.ZoneOffset
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: QoreViewModel by viewModels {
+        QoreViewModel.Factory((application as QorePulseApp).container)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+            QorePulseTheme(themeMode = prefs.themeMode) {
+                QorePulseRoot(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshHealthConnectStatus()
+        viewModel.bleRepo.refreshAdapterState()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QorePulseRoot(viewModel: QoreViewModel) {
+    val context = LocalContext.current
+    val c = QoreTheme.colors
+
+    val preferencesLoaded by viewModel.preferencesLoaded.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val profileMetrics by viewModel.profileMetrics.collectAsStateWithLifecycle()
+    val isEditingProfile by viewModel.isEditingProfile.collectAsStateWithLifecycle()
+
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val rangeMode by viewModel.rangeMode.collectAsStateWithLifecycle()
+    val bounds by viewModel.currentBounds.collectAsStateWithLifecycle()
+    val hcAvailability by viewModel.hcAvailability.collectAsStateWithLifecycle()
+    val permissionState by viewModel.permissionState.collectAsStateWithLifecycle()
+    val backgroundSyncStatus by viewModel.backgroundSyncStatus.collectAsStateWithLifecycle()
+    val grantedPerms by viewModel.grantedPermissions.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val distinctSources by viewModel.distinctSources.collectAsStateWithLifecycle()
+    val recentLogs by viewModel.recentSyncLogs.collectAsStateWithLifecycle()
+    val bleState by viewModel.bleState.collectAsStateWithLifecycle()
+    val archiveStats by viewModel.archiveStats.collectAsStateWithLifecycle()
+
+    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val activityState by viewModel.activityTabState.collectAsStateWithLifecycle()
+    val sleepState by viewModel.sleepTabState.collectAsStateWithLifecycle()
+    val vitalsState by viewModel.vitalsTabState.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showCustomDateDialog by remember { mutableStateOf(false) }
+    var didAutoSyncOnLaunch by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.snackbarEvents.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val hcPermissionLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract()
+    ) { granted ->
+        viewModel.onHealthPermissionsResult(granted)
+    }
+
+    val hcBackgroundPermissionLauncher = rememberLauncherForActivityResult(
+        contract = PermissionController.createRequestPermissionResultContract()
+    ) { granted ->
+        viewModel.onBackgroundPermissionResult(granted)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.requestBackgroundPermissionEvent.collect {
+            if (hcAvailability == HealthConnectAvailability.AVAILABLE) {
+                hcBackgroundPermissionLauncher.launch(setOf(viewModel.backgroundReadPermission))
+            }
+        }
+    }
+
+    val blePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (results.values.all { it }) {
+            viewModel.startBleScan()
+        } else {
+            viewModel.bleRepo.stopScan()
+        }
+    }
+
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri -> uri?.let { viewModel.exportCsv(it) } }
+
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri -> uri?.let { viewModel.exportJson(it) } }
+
+    fun requestHealthPermissions() {
+        if (hcAvailability == HealthConnectAvailability.AVAILABLE) {
+            hcPermissionLauncher.launch(viewModel.requiredPermissions)
+        } else {
+            runCatching {
+                context.startActivity(
+                    (context.applicationContext as QorePulseApp)
+                        .container.healthConnectManager.createPlayStoreInstallIntent()
+                )
+            }
+        }
+    }
+
+    // Automatically request Health Connect sync right after first-time onboarding completes
+    LaunchedEffect(Unit) {
+        viewModel.autoSyncPromptEvent.collect {
+            if (hcAvailability == HealthConnectAvailability.AVAILABLE) {
+                if (grantedPerms.isNotEmpty()) {
+                    viewModel.triggerSync(daysBack = 30L)
+                } else {
+                    hcPermissionLauncher.launch(viewModel.requiredPermissions)
+                }
+            }
+        }
+    }
+
+    // Automatically sync on app launch once profile exists & permissions are already granted
+    LaunchedEffect(preferencesLoaded, prefs.profile.onboardingCompleted, grantedPerms) {
+        if (!didAutoSyncOnLaunch &&
+            preferencesLoaded &&
+            prefs.profile.onboardingCompleted &&
+            grantedPerms.isNotEmpty()
+        ) {
+            didAutoSyncOnLaunch = true
+            viewModel.triggerSync(daysBack = 30L, originLabel = "Launch")
+        }
+    }
+
+    fun startBleScanWithPermissions() {
+        if (viewModel.bleRepo.hasBlePermissions()) {
+            viewModel.startBleScan()
+        } else {
+            blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+        }
+    }
+
+    // Wait briefly until DataStore resolves so returning users never flash onboarding
+    if (!preferencesLoaded) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(color = c.ink, strokeWidth = 2.5.dp)
+        }
+        return
+    }
+
+    // First-time user onboarding gate OR Edit Profile screen
+    if (!prefs.profile.onboardingCompleted || isEditingProfile) {
+        BackHandler(enabled = isEditingProfile) {
+            viewModel.closeEditProfile()
+        }
+        ProfileSetupScreen(
+            initialProfile = prefs.profile,
+            initialUnitSystem = prefs.unitSystem,
+            isEditingExisting = isEditingProfile,
+            onSave = { savedProfile, unitSys, recSteps, recSleep ->
+                viewModel.saveUserProfile(
+                    profile = savedProfile,
+                    unitSystem = unitSys,
+                    recommendedStepGoal = recSteps,
+                    recommendedSleepMinutes = recSleep,
+                    isFirstTimeOnboarding = !prefs.profile.onboardingCompleted
+                )
+            },
+            onCancel = if (isEditingProfile) ({ viewModel.closeEditProfile() }) else null
+        )
+        return
+    }
+
+    BackHandler(enabled = selectedTab != AppTab.HOME) {
+        viewModel.selectTab(AppTab.HOME)
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas)
+    ) {
+        val useRail = maxWidth >= 700.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useRail) {
+                NavigationRail(
+                    containerColor = c.card,
+                    modifier = Modifier.fillMaxHeight()
+                ) {
+                    val railItems = listOf(
+                        Triple(AppTab.HOME, "Home", Icons.Rounded.Home to Icons.Outlined.Home),
+                        Triple(AppTab.ACTIVITY, "Activity", Icons.Rounded.DirectionsRun to Icons.Outlined.DirectionsRun),
+                        Triple(AppTab.SLEEP, "Sleep", Icons.Rounded.Bedtime to Icons.Outlined.Bedtime),
+                        Triple(AppTab.VITALS, "Vitals", Icons.Rounded.Favorite to Icons.Outlined.FavoriteBorder),
+                        Triple(AppTab.DEVICES, "Devices", Icons.Rounded.Bluetooth to Icons.Outlined.Bluetooth)
+                    )
+                    railItems.forEach { (tab, label, icons) ->
+                        val active = tab == selectedTab
+                        NavigationRailItem(
+                            selected = active,
+                            onClick = { viewModel.selectTab(tab) },
+                            icon = { Icon(if (active) icons.first else icons.second, contentDescription = label) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Crossfade(
+                    targetState = selectedTab,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "tab_crossfade",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (useRail) Modifier.widthIn(max = 840.dp) else Modifier)
+                ) { tab ->
+                    when (tab) {
+                        AppTab.HOME -> HomeScreen(
+                            homeState = homeState,
+                            profile = prefs.profile,
+                            profileMetrics = profileMetrics,
+                            archiveStats = archiveStats,
+                            hcAvailability = hcAvailability,
+                            grantedCount = grantedPerms.size,
+                            totalPermCount = viewModel.requiredPermissions.size,
+                            stepGoal = prefs.stepGoal,
+                            sleepGoalMinutes = prefs.sleepGoalMinutes,
+                            unitSystem = prefs.unitSystem,
+                            selectedSource = prefs.selectedSource,
+                            lastSyncMillis = prefs.lastSyncMillis,
+                            isSyncing = isSyncing,
+                            onSync = { viewModel.triggerSync() },
+                            onRequestPermissions = { requestHealthPermissions() },
+                            onEditProfile = { viewModel.openEditProfile() },
+                            onNavigate = { viewModel.selectTab(it) }
+                        )
+                        AppTab.ACTIVITY -> ActivityScreen(
+                            state = activityState,
+                            profileMetrics = profileMetrics,
+                            rangeMode = rangeMode,
+                            bounds = bounds,
+                            stepGoal = prefs.stepGoal,
+                            unitSystem = prefs.unitSystem,
+                            onSelectMode = { viewModel.selectRangeMode(it) },
+                            onShiftPeriod = { viewModel.shiftPeriod(it) },
+                            onOpenCustomPicker = { showCustomDateDialog = true },
+                            onAdjustGoal = { viewModel.adjustStepGoal(it) }
+                        )
+                        AppTab.SLEEP -> SleepScreen(
+                            state = sleepState,
+                            rangeMode = rangeMode,
+                            bounds = bounds,
+                            sleepGoalMinutes = prefs.sleepGoalMinutes,
+                            onSelectMode = { viewModel.selectRangeMode(it) },
+                            onShiftPeriod = { viewModel.shiftPeriod(it) },
+                            onOpenCustomPicker = { showCustomDateDialog = true },
+                            onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) }
+                        )
+                        AppTab.VITALS -> VitalsScreen(
+                            state = vitalsState,
+                            userAge = prefs.profile.age,
+                            profileMetrics = profileMetrics,
+                            rangeMode = rangeMode,
+                            bounds = bounds,
+                            unitSystem = prefs.unitSystem,
+                            onSelectMode = { viewModel.selectRangeMode(it) },
+                            onShiftPeriod = { viewModel.shiftPeriod(it) },
+                            onOpenCustomPicker = { showCustomDateDialog = true }
+                        )
+                        AppTab.DEVICES -> DevicesScreen(
+                            hcAvailability = hcAvailability,
+                            permissionState = permissionState,
+                            backgroundSyncStatus = backgroundSyncStatus,
+                            grantedCount = grantedPerms.size,
+                            totalPermCount = viewModel.requiredPermissions.size,
+                            isSyncing = isSyncing,
+                            distinctSources = distinctSources,
+                            preferences = prefs,
+                            profileMetrics = profileMetrics,
+                            bleState = bleState,
+                            recentLogs = recentLogs,
+                            onEditProfile = { viewModel.openEditProfile() },
+                            onRequestHealthPermissions = { requestHealthPermissions() },
+                            onOpenHealthConnectSettings = {
+                                runCatching {
+                                    context.startActivity(
+                                        (context.applicationContext as QorePulseApp)
+                                            .container.healthConnectManager.createHealthConnectSettingsIntent()
+                                    )
+                                }
+                            },
+                            onInstallHealthConnect = { requestHealthPermissions() },
+                            onSync = { viewModel.triggerSync(daysBack = 30L, originLabel = "Manual") },
+                            onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
+                            onSelectSyncInterval = { viewModel.setSyncIntervalHours(it) },
+                            onRunBackgroundSyncNow = { viewModel.triggerBackgroundSyncNow() },
+                            onSelectSource = { viewModel.setSourceFilter(it) },
+                            onScanBle = { startBleScanWithPermissions() },
+                            onStopBleScan = { viewModel.stopBleScan() },
+                            onConnectBle = { viewModel.connectBleDevice(it) },
+                            onDisconnectBle = { viewModel.disconnectBleDevice() },
+                            onSetThemeMode = { viewModel.setThemeMode(it) },
+                            onSetUnitSystem = { viewModel.setUnitSystem(it) },
+                            onExportCsv = { csvExportLauncher.launch("qorepulse_export.csv") },
+                            onExportJson = { jsonExportLauncher.launch("qorepulse_export.json") },
+                            onClearArchive = { viewModel.clearLocalArchive() }
+                        )
+                    }
+                }
+
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = if (useRail) 20.dp else 88.dp, start = 16.dp, end = 16.dp)
+                )
+
+                if (!useRail) {
+                    FloatingPillNavBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = { viewModel.selectTab(it) },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCustomDateDialog) {
+        val pickerState = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = bounds.start.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            initialSelectedEndDateMillis = bounds.end.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCustomDateDialog = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val s = pickerState.selectedStartDateMillis
+                        val e = pickerState.selectedEndDateMillis ?: s
+                        if (s != null && e != null) {
+                            viewModel.setCustomRange(
+                                start = Instant.ofEpochMilli(s).atZone(ZoneOffset.UTC).toLocalDate(),
+                                end = Instant.ofEpochMilli(e).atZone(ZoneOffset.UTC).toLocalDate()
+                            )
+                        }
+                        showCustomDateDialog = false
+                    }
+                ) {
+                    Text("Apply", style = MaterialTheme.typography.labelLarge)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDateDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DateRangePicker(
+                state = pickerState,
+                title = {
+                    Text(
+                        text = "Select custom date range",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(start = 20.dp, top = 16.dp)
+                    )
+                },
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
+    }
+}
