@@ -72,10 +72,10 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val TimerDeepBlue = Color(0xFF3B66F5)
-private val TimerRemPink = Color(0xFFFF6EC7)
-private val TimerLime = Color(0xFFB7F34D)
-private val TimerDarkInk = Color(0xFF10131A)
+private val TimerDeepBlue = Color(0xFF2563EB)
+private val TimerRemPink = Color(0xFF06B6D4)
+private val TimerLime = Color(0xFF10B981)
+private val TimerDarkInk = Color(0xFF0F172A)
 
 enum class SleepTimerMode(val label: String) {
     STOPWATCH("Stopwatch"),
@@ -199,6 +199,7 @@ fun SleepSessionTimerCard(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val context = LocalContext.current
     val zone = remember { ZoneId.systemDefault() }
     val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) }
@@ -226,6 +227,7 @@ fun SleepSessionTimerCard(
                     )
                     timerState = finished
                     SleepTimerPrefs.save(context, finished)
+                    haptics.confirm()
                 }
                 delay(500L)
             }
@@ -404,6 +406,7 @@ fun SleepSessionTimerCard(
                                 .semantics { selected = active }
                                 .testTag("sleep_timer_mode_${mode.name.lowercase()}")
                                 .clickable(role = Role.Tab) {
+                                    if (!active) haptics.tick()
                                     updateState(timerState.copy(mode = mode))
                                 }
                         ) {
@@ -509,6 +512,7 @@ fun SleepSessionTimerCard(
                                 .clip(RoundedCornerShape(999.dp))
                                 .testTag("sleep_countdown_preset_$mins")
                                 .clickable {
+                                    haptics.tick()
                                     updateState(
                                         timerState.copy(
                                             countdownRunning = false,
@@ -552,6 +556,7 @@ fun SleepSessionTimerCard(
 
                 Button(
                     onClick = {
+                        haptics.confirm()
                         val now = System.currentTimeMillis()
                         if (isStopwatch) {
                             if (timerState.stopwatchRunning) {
@@ -637,6 +642,7 @@ fun SleepSessionTimerCard(
 
                 OutlinedButton(
                     onClick = {
+                        haptics.confirm()
                         if (isStopwatch) {
                             updateState(
                                 timerState.copy(

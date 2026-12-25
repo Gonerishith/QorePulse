@@ -1,13 +1,21 @@
 package com.example.ui.components
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,8 +61,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -79,17 +92,17 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// Exact high-contrast sleep dial & bento colors inspired by the reference design
-private val DialDeepBlue = Color(0xFF3E68FF)
-private val DialRemPink = Color(0xFFFF68C3)
-private val DialLightSlate = Color(0xFF7D869B)
-private val DialAwakeLime = Color(0xFFB4F042)
-private val BentoLightStart = Color(0xFFECEFF7)
-private val BentoLightEnd = Color(0xFFBFC8DC)
-private val BentoDeepBlue = Color(0xFF3B66F5)
-private val BentoRemPink = Color(0xFFFF6EC7)
-private val BentoAwakeLime = Color(0xFFB7F34D)
-private val BentoDarkInk = Color(0xFF10131A)
+// Refined arctic sleep dial & bento colors (no neon magenta/pink)
+private val DialDeepBlue = Color(0xFF2563EB)
+private val DialRemPink = Color(0xFF06B6D4)
+private val DialLightSlate = Color(0xFF7B8FA8)
+private val DialAwakeLime = Color(0xFFE59848)
+private val BentoLightStart = Color(0xFFE6EDF7)
+private val BentoLightEnd = Color(0xFFBFCDE0)
+private val BentoDeepBlue = Color(0xFF1D4ED8)
+private val BentoRemPink = Color(0xFF0891B2)
+private val BentoAwakeLime = Color(0xFFD98A3C)
+private val BentoDarkInk = Color(0xFF0F172A)
 
 data class SleepDialTick(
     val clockDegreesFromTop: Float,
@@ -170,6 +183,16 @@ object SleepDialMath {
         val time = LocalTime.of(clamped / 60, clamped % 60)
         return time.format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
     }
+
+    /**
+     * Returns whether a dial tick should pop up when the user presses and holds [focusedStage].
+     * When a sleep session lacks granular stage records, fallback [SleepStageType.SLEEPING]
+     * ticks are left unmatched unless [focusedStage] is null.
+     */
+    fun tickMatchesStage(tickStage: SleepStageType?, focusedStage: SleepStageType?): Boolean {
+        if (focusedStage == null || tickStage == null) return false
+        return tickStage == focusedStage
+    }
 }
 
 private object SleepWindDownPrefs {
@@ -213,6 +236,7 @@ fun SleepRadialHeroSection(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val context = LocalContext.current
     var selectedIdx by remember(sessions.size, sessions.firstOrNull()?.sessionId) {
         mutableIntStateOf(0)
@@ -290,13 +314,15 @@ fun SleepRadialHeroSection(
         }
     }
 
-    val cardBg = if (c.isDark) Color(0xFF0E1119) else c.card
-    val cardBorder = if (c.isDark) Color(0xFF23293A) else c.outline.copy(alpha = 0.7f)
+    // Active press-and-hold stage highlight (resets immediately on release or night change)
+    var pressedStage by remember(selectedIdx, session?.sessionId) {
+        mutableStateOf<SleepStageType?>(null)
+    }
 
-    Surface(
-        color = cardBg,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(30.dp),
-        border = BorderStroke(1.dp, cardBorder),
+        borderWidth = 1.dp,
+        elevation = if (c.isDark) 12.dp else 8.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("sleep_radial_hero_card")
@@ -314,7 +340,12 @@ fun SleepRadialHeroSection(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 IconButton(
-                    onClick = { if (selectedIdx < sessions.lastIndex) selectedIdx++ },
+                    onClick = {
+                        if (selectedIdx < sessions.lastIndex) {
+                            haptics.tick()
+                            selectedIdx++
+                        }
+                    },
                     enabled = selectedIdx < sessions.lastIndex,
                     modifier = Modifier
                         .clip(CircleShape)
@@ -344,7 +375,12 @@ fun SleepRadialHeroSection(
                 }
 
                 IconButton(
-                    onClick = { if (selectedIdx > 0) selectedIdx-- },
+                    onClick = {
+                        if (selectedIdx > 0) {
+                            haptics.tick()
+                            selectedIdx--
+                        }
+                    },
                     enabled = selectedIdx > 0,
                     modifier = Modifier
                         .clip(CircleShape)
@@ -366,11 +402,15 @@ fun SleepRadialHeroSection(
                 session = session,
                 bedDialLabel = bedDialLabel,
                 wakeDialLabel = wakeDialLabel,
+                focusedStage = pressedStage,
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
                         if (session != null) {
-                            Modifier.clickable { onOpenSessionDetail(session) }
+                            Modifier.clickable {
+                                haptics.tick()
+                                onOpenSessionDetail(session)
+                            }
                         } else {
                             Modifier
                         }
@@ -380,7 +420,11 @@ fun SleepRadialHeroSection(
             Spacer(modifier = Modifier.height(16.dp))
 
             // ── Stage Bento Grid (Light tall left + Deep / REM / Awake stacked right) ──
-            SleepBentoStageGrid(session = session)
+            SleepBentoStageGrid(
+                session = session,
+                pressedStage = pressedStage,
+                onPressStage = { stage -> pressedStage = stage }
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -404,11 +448,13 @@ fun SleepRadialHeroSection(
                     "Tap toggle to start bedtime countdown"
                 },
                 onToggle = { enabled ->
+                    haptics.tick()
                     windDownEnabled = enabled
                     nowTime = LocalTime.now()
                     SleepWindDownPrefs.save(context, enabled, bedtimeMinutes)
                 },
                 onShiftBedtime = { delta ->
+                    haptics.tick()
                     bedtimeMinutes = ((bedtimeMinutes + delta) % 1440 + 1440) % 1440
                     nowTime = LocalTime.now()
                     SleepWindDownPrefs.save(context, windDownEnabled, bedtimeMinutes)
@@ -432,7 +478,10 @@ fun SleepRadialHeroSection(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     IconButton(
-                        onClick = { onAdjustSleepGoal(-30) },
+                        onClick = {
+                            haptics.tick()
+                            onAdjustSleepGoal(-30)
+                        },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(c.card)
@@ -453,7 +502,10 @@ fun SleepRadialHeroSection(
                         )
                     }
                     IconButton(
-                        onClick = { onAdjustSleepGoal(30) },
+                        onClick = {
+                            haptics.tick()
+                            onAdjustSleepGoal(30)
+                        },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(c.activePill)
@@ -472,6 +524,7 @@ private fun SleepRadialClockDial(
     session: SleepSummary?,
     bedDialLabel: String?,
     wakeDialLabel: String?,
+    focusedStage: SleepStageType?,
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
@@ -497,6 +550,27 @@ private fun SleepRadialClockDial(
         label = "sleep_dial_reveal"
     )
 
+    // Keep the most recently pressed stage alive during release animation so ticks retract smoothly
+    var activeVisualStage by remember { mutableStateOf<SleepStageType?>(null) }
+    LaunchedEffect(focusedStage) {
+        if (focusedStage != null) {
+            activeVisualStage = focusedStage
+        }
+    }
+    val stageFocus by animateFloatAsState(
+        targetValue = if (focusedStage != null) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = if (focusedStage != null) Spring.DampingRatioMediumBouncy else Spring.DampingRatioNoBouncy,
+            stiffness = if (focusedStage != null) Spring.StiffnessMedium else Spring.StiffnessMediumLow
+        ),
+        label = "sleep_stage_pop_focus"
+    )
+    LaunchedEffect(stageFocus, focusedStage) {
+        if (focusedStage == null && stageFocus <= 0.01f) {
+            activeVisualStage = null
+        }
+    }
+
     val startDeg = remember(session) {
         session?.let { SleepDialMath.clockDegreesFromTop(it.startEpochMillis, zone) }
     }
@@ -513,6 +587,9 @@ private fun SleepRadialClockDial(
             val outerR = size.minDimension * 0.42f
             val totalTicks = ticks.size
             val activeCount = (totalTicks * dialReveal).roundToInt().coerceIn(0, totalTicks)
+            val ghostColor = c.inkMuted.copy(alpha = if (c.isDark) 0.24f else 0.22f)
+            val dimGhostColor = c.inkMuted.copy(alpha = if (c.isDark) 0.11f else 0.12f)
+            val hasFocus = activeVisualStage != null && stageFocus > 0.01f
 
             ticks.forEachIndexed { idx, tick ->
                 val angleRad = ((tick.clockDegreesFromTop - 90f) * (PI / 180.0))
@@ -520,7 +597,10 @@ private fun SleepRadialClockDial(
                 val sinA = sin(angleRad).toFloat()
 
                 val isRevealed = idx <= activeCount
-                val (tickLen, tickWidth, tickColor) = if (tick.inSleepWindow && isRevealed) {
+                val isStageMatch = hasFocus && tick.inSleepWindow && isRevealed &&
+                    SleepDialMath.tickMatchesStage(tick.stage, activeVisualStage)
+
+                val (baseLen, baseWidth, baseColor) = if (tick.inSleepWindow && isRevealed) {
                     when (tick.stage) {
                         SleepStageType.DEEP -> Triple(26.dp.toPx(), 2.8.dp.toPx(), DialDeepBlue)
                         SleepStageType.REM -> Triple(20.dp.toPx(), 2.6.dp.toPx(), DialRemPink)
@@ -529,21 +609,63 @@ private fun SleepRadialClockDial(
                         SleepStageType.SLEEPING, null -> Triple(18.dp.toPx(), 2.4.dp.toPx(), DialLightSlate)
                     }
                 } else {
-                    Triple(
-                        7.dp.toPx(),
-                        1.4.dp.toPx(),
-                        c.inkMuted.copy(alpha = if (c.isDark) 0.28f else 0.26f)
+                    Triple(7.dp.toPx(), 1.4.dp.toPx(), ghostColor)
+                }
+
+                val outerPushPx: Float
+                val tickLen: Float
+                val tickWidth: Float
+                val tickColor: Color
+
+                if (hasFocus) {
+                    val f = stageFocus.coerceIn(0f, 1f)
+                    if (isStageMatch) {
+                        // Matching stage lines pop outward and expand with full stage color
+                        outerPushPx = 10.dp.toPx() * stageFocus
+                        tickLen = baseLen + 6.dp.toPx() * stageFocus
+                        tickWidth = baseWidth + 1.6.dp.toPx() * f
+                        tickColor = baseColor
+                    } else if (tick.inSleepWindow && isRevealed) {
+                        // Non-matching sleep lines recede to faint empty-style ghost ticks
+                        outerPushPx = 0f
+                        tickLen = baseLen + (7.dp.toPx() - baseLen) * f
+                        tickWidth = baseWidth + (1.3.dp.toPx() - baseWidth) * f
+                        tickColor = lerp(baseColor, dimGhostColor, f)
+                    } else {
+                        outerPushPx = 0f
+                        tickLen = baseLen
+                        tickWidth = baseWidth
+                        tickColor = lerp(ghostColor, dimGhostColor, f)
+                    }
+                } else {
+                    outerPushPx = 0f
+                    tickLen = baseLen
+                    tickWidth = baseWidth
+                    tickColor = baseColor
+                }
+
+                val rOuter = outerR + outerPushPx
+                val rInner = rOuter - tickLen
+                val startPt = Offset(
+                    x = center.x + rOuter * cosA,
+                    y = center.y + rOuter * sinA
+                )
+                val endPt = Offset(
+                    x = center.x + rInner * cosA,
+                    y = center.y + rInner * sinA
+                )
+
+                // Soft color halo behind popped-up ticks so the active stage reads immediately
+                if (isStageMatch && stageFocus > 0.05f) {
+                    drawLine(
+                        color = baseColor.copy(alpha = 0.28f * stageFocus.coerceIn(0f, 1f)),
+                        start = startPt,
+                        end = endPt,
+                        strokeWidth = tickWidth + 6.dp.toPx() * stageFocus.coerceIn(0f, 1f),
+                        cap = StrokeCap.Round
                     )
                 }
 
-                val startPt = Offset(
-                    x = center.x + outerR * cosA,
-                    y = center.y + outerR * sinA
-                )
-                val endPt = Offset(
-                    x = center.x + (outerR - tickLen) * cosA,
-                    y = center.y + (outerR - tickLen) * sinA
-                )
                 drawLine(
                     color = tickColor,
                     start = startPt,
@@ -554,11 +676,13 @@ private fun SleepRadialClockDial(
             }
         }
 
-        // Start & Wake-up time markers positioned outside the radial ring
+        // Start & Wake-up time markers positioned outside the radial ring (softly dim while pressing a stage)
+        val markerAlpha = (1f - 0.55f * stageFocus.coerceIn(0f, 1f))
         if (startDeg != null && bedDialLabel != null) {
             DialEdgeTimeLabel(
                 text = bedDialLabel,
                 clockDegreesFromTop = startDeg,
+                alpha = markerAlpha,
                 tag = "sleep_dial_start_time"
             )
         }
@@ -566,53 +690,97 @@ private fun SleepRadialClockDial(
             DialEdgeTimeLabel(
                 text = wakeDialLabel,
                 clockDegreesFromTop = endDeg,
+                alpha = markerAlpha,
                 tag = "sleep_dial_wake_time"
             )
         }
 
-        // Center Duration Readout
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            if (session != null) {
-                val h = session.totalMinutes / 60
-                val m = session.totalMinutes % 60
-                Text(
-                    text = buildAnnotatedString {
-                        if (h > 0) {
-                            withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Bold)) {
-                                append("$h")
-                            }
-                            withStyle(SpanStyle(color = c.inkMuted, fontWeight = FontWeight.Medium)) {
-                                append("h ")
-                            }
+        // Center Duration Readout — crossfades smoothly to the held stage's duration & color
+        AnimatedContent(
+            targetState = focusedStage,
+            transitionSpec = {
+                fadeIn(tween(140)) togetherWith fadeOut(tween(120))
+            },
+            label = "sleep_dial_center_content"
+        ) { stage ->
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                when {
+                    stage != null -> {
+                        val (stageMins, stageLabel, stageColor) = when (stage) {
+                            SleepStageType.LIGHT -> Triple(session?.lightMinutes, "light sleep", DialLightSlate)
+                            SleepStageType.DEEP -> Triple(session?.deepMinutes, "deep sleep", DialDeepBlue)
+                            SleepStageType.REM -> Triple(session?.remMinutes, "REM sleep", DialRemPink)
+                            SleepStageType.AWAKE -> Triple(session?.awakeMinutes, "awake", DialAwakeLime)
+                            SleepStageType.SLEEPING -> Triple(session?.totalMinutes, "asleep", c.ink)
                         }
-                        withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Bold)) {
-                            append("$m")
+                        if (stageMins != null) {
+                            StyledDurationText(
+                                minutes = stageMins,
+                                numberColor = stageColor,
+                                unitColor = stageColor.copy(alpha = 0.70f),
+                                fontSizeSp = 36
+                            )
+                        } else {
+                            Text(
+                                text = Formatters.UNAVAILABLE,
+                                fontSize = 36.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = stageColor
+                            )
                         }
-                        withStyle(SpanStyle(color = c.inkMuted, fontWeight = FontWeight.Medium)) {
-                            append("m")
-                        }
-                    },
-                    fontSize = 36.sp,
-                    letterSpacing = (-1.0).sp,
-                    modifier = Modifier.testTag("sleep_dial_center_duration")
-                )
-                Text(
-                    text = "asleep",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkMuted
-                )
-            } else {
-                Text(
-                    text = Formatters.UNAVAILABLE,
-                    fontSize = 36.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = c.ink
-                )
-                Text(
-                    text = "No sleep synced",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkMuted
-                )
+                        Text(
+                            text = stageLabel,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = stageColor.copy(alpha = 0.9f),
+                            modifier = Modifier.testTag("sleep_dial_focused_label")
+                        )
+                    }
+
+                    session != null -> {
+                        val h = session.totalMinutes / 60
+                        val m = session.totalMinutes % 60
+                        Text(
+                            text = buildAnnotatedString {
+                                if (h > 0) {
+                                    withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Bold)) {
+                                        append("$h")
+                                    }
+                                    withStyle(SpanStyle(color = c.inkMuted, fontWeight = FontWeight.Medium)) {
+                                        append("h ")
+                                    }
+                                }
+                                withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.Bold)) {
+                                    append("$m")
+                                }
+                                withStyle(SpanStyle(color = c.inkMuted, fontWeight = FontWeight.Medium)) {
+                                    append("m")
+                                }
+                            },
+                            fontSize = 36.sp,
+                            letterSpacing = (-1.0).sp,
+                            modifier = Modifier.testTag("sleep_dial_center_duration")
+                        )
+                        Text(
+                            text = "asleep",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.inkMuted
+                        )
+                    }
+
+                    else -> {
+                        Text(
+                            text = Formatters.UNAVAILABLE,
+                            fontSize = 36.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.ink
+                        )
+                        Text(
+                            text = "No sleep synced",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.inkMuted
+                        )
+                    }
+                }
             }
         }
     }
@@ -622,11 +790,12 @@ private fun SleepRadialClockDial(
 private fun DialEdgeTimeLabel(
     text: String,
     clockDegreesFromTop: Float,
+    alpha: Float,
     tag: String
 ) {
     val c = QoreTheme.colors
     val angleRad = ((clockDegreesFromTop - 90f) * (PI / 180.0))
-    val radiusDp = 120f
+    val radiusDp = 123f
     val xOffset = (radiusDp * cos(angleRad)).dp
     val yOffset = (radiusDp * sin(angleRad)).dp
 
@@ -646,13 +815,37 @@ private fun DialEdgeTimeLabel(
             softWrap = false,
             modifier = Modifier
                 .offset(x = xOffset, y = yOffset)
+                .graphicsLayer { this.alpha = alpha }
                 .testTag(tag)
         )
     }
 }
 
+private fun Modifier.stageHoldGesture(
+    stage: SleepStageType,
+    haptics: QoreHaptics,
+    onPressStage: (SleepStageType?) -> Unit
+): Modifier = this.pointerInput(stage) {
+    detectTapGestures(
+        onPress = {
+            haptics.tick()
+            onPressStage(stage)
+            try {
+                awaitRelease()
+            } finally {
+                onPressStage(null)
+            }
+        }
+    )
+}
+
 @Composable
-private fun SleepBentoStageGrid(session: SleepSummary?) {
+private fun SleepBentoStageGrid(
+    session: SleepSummary?,
+    pressedStage: SleepStageType?,
+    onPressStage: (SleepStageType?) -> Unit
+) {
+    val haptics = rememberQoreHaptics()
     val totalAsleep = ((session?.deepMinutes ?: 0) + (session?.lightMinutes ?: 0) + (session?.remMinutes ?: 0))
     val lightSub = when {
         session?.lightMinutes == null -> "No stage data"
@@ -661,6 +854,48 @@ private fun SleepBentoStageGrid(session: SleepSummary?) {
         else -> "light sleep"
     }
 
+    val lightScale by animateFloatAsState(
+        targetValue = if (pressedStage == SleepStageType.LIGHT) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "bento_light_scale"
+    )
+    val deepScale by animateFloatAsState(
+        targetValue = if (pressedStage == SleepStageType.DEEP) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "bento_deep_scale"
+    )
+    val remScale by animateFloatAsState(
+        targetValue = if (pressedStage == SleepStageType.REM) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "bento_rem_scale"
+    )
+    val awakeScale by animateFloatAsState(
+        targetValue = if (pressedStage == SleepStageType.AWAKE) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "bento_awake_scale"
+    )
+
+    val lightAlpha by animateFloatAsState(
+        targetValue = if (pressedStage != null && pressedStage != SleepStageType.LIGHT) 0.48f else 1f,
+        animationSpec = tween(150),
+        label = "bento_light_alpha"
+    )
+    val deepAlpha by animateFloatAsState(
+        targetValue = if (pressedStage != null && pressedStage != SleepStageType.DEEP) 0.48f else 1f,
+        animationSpec = tween(150),
+        label = "bento_deep_alpha"
+    )
+    val remAlpha by animateFloatAsState(
+        targetValue = if (pressedStage != null && pressedStage != SleepStageType.REM) 0.48f else 1f,
+        animationSpec = tween(150),
+        label = "bento_rem_alpha"
+    )
+    val awakeAlpha by animateFloatAsState(
+        targetValue = if (pressedStage != null && pressedStage != SleepStageType.AWAKE) 0.48f else 1f,
+        animationSpec = tween(150),
+        label = "bento_awake_alpha"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -668,17 +903,32 @@ private fun SleepBentoStageGrid(session: SleepSummary?) {
             .testTag("sleep_bento_grid"),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Left Tall Card: Light Sleep
+        // Left Tall Card: Light Sleep (press & hold to pop up Light lines on dial)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .graphicsLayer {
+                    scaleX = lightScale
+                    scaleY = lightScale
+                    alpha = lightAlpha
+                }
                 .clip(RoundedCornerShape(22.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(BentoLightStart, BentoLightEnd)
                     )
                 )
+                .then(
+                    if (pressedStage == SleepStageType.LIGHT) {
+                        Modifier.border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+                    } else Modifier
+                )
+                .stageHoldGesture(SleepStageType.LIGHT, haptics, onPressStage)
+                .semantics {
+                    contentDescription = "Light sleep ${Formatters.formatDurationMinutes(session?.lightMinutes)}. Press and hold to highlight on dial."
+                }
+                .testTag("sleep_bento_light")
                 .padding(14.dp)
         ) {
             Column(
@@ -707,7 +957,7 @@ private fun SleepBentoStageGrid(session: SleepSummary?) {
             }
         }
 
-        // Right Column: Deep + REM + Awake pill
+        // Right Column: Deep + REM + Awake pill (press & hold any card to pop up its lines on dial)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -716,8 +966,23 @@ private fun SleepBentoStageGrid(session: SleepSummary?) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = deepScale
+                        scaleY = deepScale
+                        alpha = deepAlpha
+                    }
                     .clip(RoundedCornerShape(20.dp))
                     .background(BentoDeepBlue)
+                    .then(
+                        if (pressedStage == SleepStageType.DEEP) {
+                            Modifier.border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                        } else Modifier
+                    )
+                    .stageHoldGesture(SleepStageType.DEEP, haptics, onPressStage)
+                    .semantics {
+                        contentDescription = "Deep sleep ${Formatters.formatDurationMinutes(session?.deepMinutes)}. Press and hold to highlight on dial."
+                    }
+                    .testTag("sleep_bento_deep")
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -735,36 +1000,66 @@ private fun SleepBentoStageGrid(session: SleepSummary?) {
                 }
             }
 
-            // REM Pink Card
+            // REM Card
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = remScale
+                        scaleY = remScale
+                        alpha = remAlpha
+                    }
                     .clip(RoundedCornerShape(20.dp))
                     .background(BentoRemPink)
+                    .then(
+                        if (pressedStage == SleepStageType.REM) {
+                            Modifier.border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(20.dp))
+                        } else Modifier
+                    )
+                    .stageHoldGesture(SleepStageType.REM, haptics, onPressStage)
+                    .semantics {
+                        contentDescription = "REM sleep ${Formatters.formatDurationMinutes(session?.remMinutes)}. Press and hold to highlight on dial."
+                    }
+                    .testTag("sleep_bento_rem")
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "REM",
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                        color = BentoDarkInk.copy(alpha = 0.85f)
+                        color = Color.White.copy(alpha = 0.92f)
                     )
                     StyledDurationText(
                         minutes = session?.remMinutes,
-                        numberColor = BentoDarkInk,
-                        unitColor = BentoDarkInk.copy(alpha = 0.65f),
+                        numberColor = Color.White,
+                        unitColor = Color.White.copy(alpha = 0.74f),
                         fontSizeSp = 24
                     )
                 }
             }
 
-            // Awake Lime Pill
+            // Awake Pill
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = awakeScale
+                        scaleY = awakeScale
+                        alpha = awakeAlpha
+                    }
                     .clip(RoundedCornerShape(16.dp))
                     .background(BentoAwakeLime)
-                    .padding(horizontal = 14.dp, vertical = 9.dp)
+                    .then(
+                        if (pressedStage == SleepStageType.AWAKE) {
+                            Modifier.border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(16.dp))
+                        } else Modifier
+                    )
+                    .stageHoldGesture(SleepStageType.AWAKE, haptics, onPressStage)
+                    .semantics {
+                        contentDescription = "Awake ${Formatters.formatDurationMinutes(session?.awakeMinutes)}. Press and hold to highlight on dial."
+                    }
+                    .testTag("sleep_bento_awake")
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

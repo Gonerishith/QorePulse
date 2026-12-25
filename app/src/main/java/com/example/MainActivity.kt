@@ -1,8 +1,11 @@
 package com.example
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,15 +27,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
@@ -46,7 +49,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
@@ -59,16 +61,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.ui.theme.AccentSteps
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppTab
 import com.example.data.model.HealthConnectAvailability
 import com.example.data.notifications.QoreNotificationHelper
 import com.example.ui.QoreViewModel
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.components.QorePullToRefreshIndicator
 import com.example.ui.components.WorkoutDetailSheet
+import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.screens.ActivityScreen
+import com.example.ui.screens.BlePairingScreen
 import com.example.ui.screens.DevicesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ProfileSetupScreen
@@ -119,6 +124,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshHealthConnectStatus()
         viewModel.bleRepo.refreshAdapterState()
+        viewModel.onAppResumedForUpdate()
     }
 }
 
@@ -127,13 +133,16 @@ class MainActivity : ComponentActivity() {
 fun QorePulseRoot(viewModel: QoreViewModel) {
     val context = LocalContext.current
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
 
     val preferencesLoaded by viewModel.preferencesLoaded.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val profileMetrics by viewModel.profileMetrics.collectAsStateWithLifecycle()
     val isEditingProfile by viewModel.isEditingProfile.collectAsStateWithLifecycle()
+    val isBlePairingOpen by viewModel.isBlePairingOpen.collectAsStateWithLifecycle()
 
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val selectedDay by viewModel.selectedDay.collectAsStateWithLifecycle()
     val rangeMode by viewModel.rangeMode.collectAsStateWithLifecycle()
     val bounds by viewModel.currentBounds.collectAsStateWithLifecycle()
     val hcAvailability by viewModel.hcAvailability.collectAsStateWithLifecycle()
@@ -141,6 +150,7 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
     val backgroundSyncStatus by viewModel.backgroundSyncStatus.collectAsStateWithLifecycle()
     val grantedPerms by viewModel.grantedPermissions.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val syncStageLabel by viewModel.syncStageLabel.collectAsStateWithLifecycle()
     val distinctSources by viewModel.distinctSources.collectAsStateWithLifecycle()
     val recentLogs by viewModel.recentSyncLogs.collectAsStateWithLifecycle()
     val bleState by viewModel.bleState.collectAsStateWithLifecycle()
@@ -153,10 +163,12 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
     val vitalsState by viewModel.vitalsTabState.collectAsStateWithLifecycle()
     val vitalsFocusSection by viewModel.vitalsFocusSection.collectAsStateWithLifecycle()
     val selectedWorkoutDetail by viewModel.selectedWorkoutDetail.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showCustomDateDialog by remember { mutableStateOf(false) }
     var didAutoSyncOnLaunch by remember { mutableStateOf(false) }
+    var didAutoCheckUpdates by remember { mutableStateOf(false) }
     var notificationsGranted by remember {
         mutableStateOf(QoreNotificationHelper.hasNotificationPermission(context))
     }
@@ -164,6 +176,15 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.launchActivityIntentEvent.collect { targetIntent ->
+            runCatching { context.startActivity(targetIntent) }
+                .onFailure { err ->
+                    snackbarHostState.showSnackbar(err.localizedMessage ?: "Unable to open installer.")
+                }
         }
     }
 
@@ -229,10 +250,17 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         if (results.values.all { it }) {
+            viewModel.refreshKnownBleDevices()
             viewModel.startBleScan()
         } else {
             viewModel.bleRepo.stopScan()
         }
+    }
+
+    val enableBluetoothLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.bleRepo.refreshAdapterState()
     }
 
     val csvExportLauncher = rememberLauncherForActivityResult(
@@ -281,6 +309,19 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         }
     }
 
+    // Automatically check GitHub Releases for a newer APK build on launch
+    LaunchedEffect(preferencesLoaded, prefs.profile.onboardingCompleted, prefs.autoCheckUpdates, prefs.githubRepoSlug) {
+        if (!didAutoCheckUpdates &&
+            preferencesLoaded &&
+            prefs.profile.onboardingCompleted &&
+            prefs.autoCheckUpdates &&
+            prefs.githubRepoSlug.isNotBlank()
+        ) {
+            didAutoCheckUpdates = true
+            viewModel.checkForUpdates(manual = false)
+        }
+    }
+
     fun startBleScanWithPermissions() {
         if (viewModel.bleRepo.hasBlePermissions()) {
             viewModel.startBleScan()
@@ -325,6 +366,67 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         return
     }
 
+    if (isBlePairingOpen) {
+        BackHandler {
+            viewModel.closeBlePairingScreen()
+        }
+        BlePairingScreen(
+            bleState = bleState,
+            hasBlePermissions = viewModel.bleRepo.hasBlePermissions(),
+            unitSystem = prefs.unitSystem,
+            onBack = { viewModel.closeBlePairingScreen() },
+            onRequestEnableBluetooth = {
+                runCatching {
+                    enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                }.onFailure {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                }
+            },
+            onOpenBluetoothSettings = {
+                runCatching { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+            },
+            onRequestPermissions = {
+                blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+            },
+            onToggleScan = {
+                if (bleState.isScanning) viewModel.stopBleScan() else startBleScanWithPermissions()
+            },
+            onRefreshKnown = {
+                if (viewModel.bleRepo.hasBlePermissions()) {
+                    viewModel.refreshKnownBleDevices()
+                } else {
+                    blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+                }
+            },
+            onPairAndConnect = { device ->
+                if (viewModel.bleRepo.hasBlePermissions()) {
+                    viewModel.pairAndConnectBleDevice(device)
+                } else {
+                    blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+                }
+            },
+            onConnect = { device ->
+                if (viewModel.bleRepo.hasBlePermissions()) {
+                    viewModel.connectBleDevice(device)
+                } else {
+                    blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+                }
+            },
+            onConnectByAddress = { addr ->
+                if (viewModel.bleRepo.hasBlePermissions()) {
+                    viewModel.connectBleByAddress(addr)
+                } else {
+                    blePermissionLauncher.launch(viewModel.bleRepo.requiredPermissions())
+                }
+            },
+            onDisconnect = { viewModel.disconnectBleDevice() },
+            onTogglePauseStream = { viewModel.toggleBleStreamPaused() },
+            onToggleRecordStream = { viewModel.toggleBleArchiveRecording() },
+            onRefreshGatt = { viewModel.refreshBleGatt() }
+        )
+        return
+    }
+
     BackHandler(enabled = selectedTab != AppTab.HOME) {
         viewModel.selectTab(AppTab.HOME)
     }
@@ -347,13 +449,16 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                         Triple(AppTab.ACTIVITY, "Activity", Icons.Rounded.DirectionsRun to Icons.Outlined.DirectionsRun),
                         Triple(AppTab.SLEEP, "Sleep", Icons.Rounded.Bedtime to Icons.Outlined.Bedtime),
                         Triple(AppTab.VITALS, "Vitals", Icons.Rounded.Favorite to Icons.Outlined.FavoriteBorder),
-                        Triple(AppTab.DEVICES, "Devices", Icons.Rounded.Bluetooth to Icons.Outlined.Bluetooth)
+                        Triple(AppTab.DEVICES, "Profile", Icons.Rounded.Person to Icons.Outlined.Person)
                     )
                     railItems.forEach { (tab, label, icons) ->
                         val active = tab == selectedTab
                         NavigationRailItem(
                             selected = active,
-                            onClick = { viewModel.selectTab(tab) },
+                            onClick = {
+                                if (!active) haptics.tick()
+                                viewModel.selectTab(tab)
+                            },
                             icon = { Icon(if (active) icons.first else icons.second, contentDescription = label) },
                             label = { Text(label) }
                         )
@@ -379,11 +484,10 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                     },
                     state = pullRefreshState,
                     indicator = {
-                        PullToRefreshDefaults.Indicator(
+                        QorePullToRefreshIndicator(
                             state = pullRefreshState,
                             isRefreshing = isSyncing,
-                            containerColor = c.card,
-                            color = AccentSteps,
+                            statusLabel = syncStageLabel,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
@@ -411,21 +515,20 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 sleepGoalMinutes = prefs.sleepGoalMinutes,
                                 unitSystem = prefs.unitSystem,
                                 selectedSource = prefs.selectedSource,
+                                bleState = bleState,
                                 onRequestPermissions = { requestHealthPermissions() },
                                 onEditProfile = { viewModel.openEditProfile() },
+                                onOpenBlePairing = { viewModel.openBlePairingScreen() },
                                 onNavigate = { viewModel.selectTab(it) }
                             )
                             AppTab.ACTIVITY -> ActivityScreen(
                                 state = activityState,
                                 readinessState = readinessState,
                                 profileMetrics = profileMetrics,
-                                rangeMode = rangeMode,
-                                bounds = bounds,
+                                selectedDay = selectedDay,
                                 stepGoal = prefs.stepGoal,
                                 unitSystem = prefs.unitSystem,
-                                onSelectMode = { viewModel.selectRangeMode(it) },
-                                onShiftPeriod = { viewModel.shiftPeriod(it) },
-                                onOpenCustomPicker = { showCustomDateDialog = true },
+                                onSelectDay = { viewModel.selectDay(it) },
                                 onAdjustGoal = { viewModel.adjustStepGoal(it) },
                                 onWorkoutClick = { viewModel.openWorkoutDetail(it) },
                                 onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) },
@@ -435,12 +538,9 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                             )
                             AppTab.SLEEP -> SleepScreen(
                                 state = sleepState,
-                                rangeMode = rangeMode,
-                                bounds = bounds,
+                                selectedDay = selectedDay,
                                 sleepGoalMinutes = prefs.sleepGoalMinutes,
-                                onSelectMode = { viewModel.selectRangeMode(it) },
-                                onShiftPeriod = { viewModel.shiftPeriod(it) },
-                                onOpenCustomPicker = { showCustomDateDialog = true },
+                                onSelectDay = { viewModel.selectDay(it) },
                                 onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) },
                                 onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
                             )
@@ -484,6 +584,7 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 onToggleBackgroundSync = { viewModel.setBackgroundSyncEnabled(it) },
                                 onSelectSyncInterval = { viewModel.setSyncIntervalHours(it) },
                                 onSelectSource = { viewModel.setSourceFilter(it) },
+                                onOpenBlePairing = { viewModel.openBlePairingScreen() },
                                 onScanBle = { startBleScanWithPermissions() },
                                 onStopBleScan = { viewModel.stopBleScan() },
                                 onRefreshBleKnown = {
@@ -513,6 +614,11 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 },
                                 onToggleNotifyGoal = { viewModel.setNotifyGoalReached(it) },
                                 onToggleNotifySync = { viewModel.setNotifyBackgroundSync(it) },
+                                updateState = updateState,
+                                onSaveGithubRepo = { viewModel.saveGithubRepoSlug(it) },
+                                onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
+                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                                onOpenUpdateDialog = { viewModel.openUpdateDialog() },
                                 onExportCsv = { csvExportLauncher.launch("qorepulse_export.csv") },
                                 onExportJson = { jsonExportLauncher.launch("qorepulse_export.json") },
                                 onClearArchive = { viewModel.clearLocalArchive() }
@@ -550,6 +656,7 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.confirm()
                         val s = pickerState.selectedStartDateMillis
                         val e = pickerState.selectedEndDateMillis ?: s
                         if (s != null && e != null) {
@@ -565,7 +672,10 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCustomDateDialog = false }) {
+                TextButton(onClick = {
+                    haptics.tick()
+                    showCustomDateDialog = false
+                }) {
                     Text("Cancel")
                 }
             }
@@ -589,6 +699,19 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
             detail = detail,
             unitSystem = prefs.unitSystem,
             onDismiss = { viewModel.closeWorkoutDetail() }
+        )
+    }
+
+    if (updateState.showDialog && updateState.release != null) {
+        AppUpdateDialog(
+            state = updateState,
+            onDownloadAndInstall = { viewModel.startUpdateDownload() },
+            onInstallDownloaded = { viewModel.launchDownloadedApkInstall() },
+            onAllowInstallPermission = { viewModel.requestUnknownSourcesPermission() },
+            onRetry = { viewModel.startUpdateDownload() },
+            onCancelDownload = { viewModel.cancelUpdateDownload() },
+            onLater = { viewModel.dismissUpdateDialog(skipRelease = false) },
+            onSkipRelease = { viewModel.dismissUpdateDialog(skipRelease = true) }
         )
     }
 }

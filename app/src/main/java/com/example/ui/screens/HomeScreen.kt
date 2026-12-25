@@ -1,11 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -28,16 +23,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -49,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -60,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.ble.BleConnectionStatus
+import com.example.data.ble.BleUiState
 import com.example.data.model.AppTab
 import com.example.data.model.Formatters
 import com.example.data.model.HealthConnectAvailability
@@ -71,11 +70,16 @@ import com.example.data.prefs.UserProfile
 import com.example.data.repository.ArchiveStats
 import com.example.ui.HomeUiState
 import com.example.ui.components.AuroraActionBanner
+import com.example.ui.components.FrostedAmbientBackdrop
+import com.example.ui.components.FrostedGlass
+import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.MetricPillCard
 import com.example.ui.components.SegmentedSpectrumRing
 import com.example.ui.components.SpectrumBarChartCard
 import com.example.ui.components.SpotlightArchiveCard
 import com.example.ui.components.StaggeredMetricEntrance
+import com.example.ui.components.frostedGlassFill
+import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentHeart
@@ -107,16 +111,19 @@ fun HomeScreen(
     sleepGoalMinutes: Int,
     unitSystem: UnitSystem,
     selectedSource: String?,
+    bleState: BleUiState = BleUiState(),
     onRequestPermissions: () -> Unit,
     onEditProfile: () -> Unit,
+    onOpenBlePairing: () -> Unit = {},
     onNavigate: (AppTab) -> Unit
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val dateFmt = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.getDefault())
     val currentHour = LocalTime.now().hour
     val heroPeriod = Formatters.heroPeriodForHour(currentHour)
     val baseGreeting = Formatters.greetingForHour(currentHour)
-    val topGreeting = if (profile.name.isNotBlank()) "$baseGreeting, ${profile.name}" else baseGreeting
+    val heroGreeting = if (profile.name.isNotBlank()) "$baseGreeting, ${profile.name}" else baseGreeting
     val initial = profile.name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "Q"
 
     val heroBackdropRes = when (heroPeriod) {
@@ -129,7 +136,7 @@ fun HomeScreen(
     val stepsProgress = homeState.todayActivity.steps?.let {
         (it.toFloat() / stepGoal.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
-    val stepPctText = stepsProgress?.let { "${(it * 100).toInt()}" } ?: Formatters.UNAVAILABLE
+    val stepGoalCenterText = Formatters.formatSteps(homeState.todayActivity.steps)
     val isConnected = hcAvailability == HealthConnectAvailability.AVAILABLE && grantedCount > 0
 
     val statusDotColor = when {
@@ -164,20 +171,15 @@ fun HomeScreen(
             .background(c.canvas),
         contentPadding = PaddingValues(bottom = 112.dp)
     ) {
-        // ── Atmospheric Hero + Overlapping Rounded Sheet (Zero dead space!) ───
+        // ── Atmospheric Hero + Overlapping Rounded Sheet (natural flow, zero overlaps) ───
         item {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                // Hero backdrop extends smoothly behind the rounded sheet edge
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(374.dp)
-                ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.fillMaxWidth()) {
                     Crossfade(
                         targetState = heroBackdropRes,
                         animationSpec = tween(durationMillis = 500),
                         label = "hero_time_backdrop",
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.matchParentSize()
                     ) { drawableRes ->
                         val previewPainter = if (LocalInspectionMode.current) {
                             painterResource(drawableRes)
@@ -193,11 +195,12 @@ fun HomeScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .matchParentSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0f to HeroTopScrim,
-                                    0.52f to Color(0x2A0B1C24),
+                                    0f to HeroTopScrim.copy(alpha = 0.65f),
+                                    0.32f to Color(0x30091521),
+                                    0.60f to Color(0x260B1C24),
                                     1f to HeroBottomScrim
                                 )
                             )
@@ -205,46 +208,50 @@ fun HomeScreen(
 
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 92.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Top Bar: Compact Greeting + Date + Profile Initial Avatar
+                        // Top Bar: Single-line greeting + date (left) beside BLE & profile buttons (right)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, top = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 12.dp)
+                                    .padding(end = 10.dp)
                             ) {
                                 Text(
-                                    text = topGreeting,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontSize = 19.sp,
-                                        lineHeight = 23.sp,
+                                    text = heroGreeting,
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontSize = if (heroGreeting.length > 20) 19.sp else 22.sp,
+                                        lineHeight = 26.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         letterSpacing = (-0.3).sp
                                     ),
                                     color = Color.White,
-                                    maxLines = 2,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("hero_greeting_text")
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
+                                Spacer(modifier = Modifier.height(3.dp))
                                 Text(
-                                    text = "${homeState.today.format(dateFmt)} · ${heroPeriod.label}",
+                                    text = homeState.today.format(dateFmt),
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 12.sp
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
                                     ),
-                                    color = Color.White.copy(alpha = 0.84f),
+                                    color = Color.White.copy(alpha = 0.88f),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("hero_date_text")
                                 )
                             }
+
                             Surface(
                                 color = HeroGlassPill,
                                 shape = CircleShape,
@@ -253,7 +260,10 @@ fun HomeScreen(
                                     .size(48.dp)
                                     .clip(CircleShape)
                                     .testTag("hero_profile_avatar")
-                                    .clickable(onClick = onEditProfile)
+                                    .clickable {
+                                        haptics.tick()
+                                        onEditProfile()
+                                    }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
@@ -267,203 +277,170 @@ fun HomeScreen(
                             }
                         }
 
-                        // Status Pill + Segmented Spectrum Ring
+                        // Generous open sky breathing space showing the hero image cleanly
+                        Spacer(modifier = Modifier.height(128.dp))
+
+                        // Middle Hero Row: Connection Status Pill (left) beside Step Goal Ring (right)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                Surface(
-                                    color = HeroGlassPill,
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, HeroGlassBorder),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .testTag("hero_status_pill")
-                                        .clickable {
-                                            if (isConnected) onNavigate(AppTab.DEVICES) else onRequestPermissions()
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(statusDotColor)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = statusText,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.9f),
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                            Surface(
+                                color = HeroGlassPill,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, HeroGlassBorder),
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .padding(end = 14.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .testTag("hero_status_pill")
+                                    .clickable {
+                                        haptics.tick()
+                                        if (isConnected) onNavigate(AppTab.DEVICES) else onRequestPermissions()
                                     }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor)
+                                    )
+                                    Spacer(modifier = Modifier.width(7.dp))
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
                             SegmentedSpectrumRing(
                                 progress = stepsProgress,
-                                centerValue = stepPctText,
-                                centerUnit = if (stepsProgress != null) "%" else null,
+                                centerValue = stepGoalCenterText,
+                                centerUnit = null,
                                 caption = "Step goal",
-                                size = 112.dp,
-                                strokeWidth = 5.5.dp,
+                                size = 120.dp,
+                                strokeWidth = 6.dp,
                                 onHeroDark = true
+                            )
+                        }
+
+                        // Clear gap separating the ring/status row from the 3 quick stat pills
+                        Spacer(modifier = Modifier.height(22.dp))
+
+                        // 3 Quick Stat Pills Row (strictly below the status pill & ring, never overlapping)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            StaggeredMetricEntrance(index = 0, modifier = Modifier.weight(1f)) {
+                                HeroQuickPill(
+                                    value = Formatters.formatDurationMinutes(homeState.latestSleep?.totalMinutes),
+                                    label = "Sleep",
+                                    onClick = { onNavigate(AppTab.SLEEP) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("hero_pill_sleep")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DarkMode,
+                                        contentDescription = null,
+                                        tint = AccentSleep,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            StaggeredMetricEntrance(index = 1, modifier = Modifier.weight(1f)) {
+                                HeroQuickPill(
+                                    value = homeState.latestRestingHr?.let { "${it.toInt()} bpm" } ?: Formatters.UNAVAILABLE,
+                                    label = "Resting HR",
+                                    onClick = { onNavigate(AppTab.VITALS) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("hero_pill_rest_hr")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FavoriteBorder,
+                                        contentDescription = null,
+                                        tint = AccentEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            StaggeredMetricEntrance(index = 2, modifier = Modifier.weight(1f)) {
+                                HeroQuickPill(
+                                    value = Formatters.formatSteps(homeState.todayActivity.steps),
+                                    label = "Steps",
+                                    onClick = { onNavigate(AppTab.ACTIVITY) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("hero_pill_steps")
+                                ) {
+                                    OutlinedFootprintsIcon(
+                                        tint = AccentSteps,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        // Rounded sheet top cap transitioning cleanly from hero photo to canvas
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    c.canvas,
+                                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                                )
+                                .padding(top = 10.dp, bottom = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(c.outline.copy(alpha = 0.8f))
                             )
                         }
                     }
                 }
 
-                // Rounded sheet surface overlapping bottom edge of hero cleanly
+                // Main Dashboard Sheet Content floating over diffused arctic frost clouds
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 334.dp)
+                        .background(c.canvas)
                 ) {
+                    FrostedAmbientBackdrop(
+                        height = 520.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                c.canvas,
-                                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-                            )
-                            .padding(start = 16.dp, end = 16.dp, top = 66.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        // Companion Connection Card with subtle breathing glowing gradient (No manual Sync button)
-                        val syncTransition = rememberInfiniteTransition(label = "hc_sync_glow")
-                        val glowPulse by syncTransition.animateFloat(
-                            initialValue = 0.28f,
-                            targetValue = 0.62f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(
-                                    durationMillis = 2600,
-                                    easing = LinearEasing
-                                ),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "hc_glow_alpha"
-                        )
-                        StaggeredMetricEntrance(index = 3) {
-                            Surface(
-                                color = c.card,
-                                shape = RoundedCornerShape(24.dp),
-                                border = BorderStroke(
-                                    width = 1.4.dp,
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            AccentSteps.copy(alpha = glowPulse),
-                                            SpectrumEmerald.copy(alpha = glowPulse * 0.9f),
-                                            SpectrumCyan.copy(alpha = glowPulse * 0.7f)
-                                        )
-                                    )
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .shadow(
-                                        elevation = if (c.isDark) 14.dp else 10.dp,
-                                        shape = RoundedCornerShape(24.dp),
-                                        ambientColor = SpectrumEmerald.copy(alpha = glowPulse * 0.45f),
-                                        spotColor = AccentSteps.copy(alpha = glowPulse * 0.5f)
-                                    )
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .testTag("home_companion_card")
-                                    .clickable {
-                                        if (isConnected) onNavigate(AppTab.DEVICES) else onRequestPermissions()
-                                    }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(
-                                                    AccentSteps.copy(alpha = if (c.isDark) 0.16f else 0.08f),
-                                                    SpectrumEmerald.copy(alpha = if (c.isDark) 0.12f else 0.06f),
-                                                    Color.Transparent
-                                                )
-                                            )
-                                        )
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .shadow(
-                                                    elevation = 8.dp,
-                                                    shape = CircleShape,
-                                                    ambientColor = AccentSteps.copy(alpha = 0.4f),
-                                                    spotColor = SpectrumEmerald.copy(alpha = 0.45f)
-                                                )
-                                                .clip(CircleShape)
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(
-                                                            AccentSteps.copy(alpha = if (c.isDark) 0.35f else 0.22f),
-                                                            SpectrumEmerald.copy(alpha = if (c.isDark) 0.30f else 0.18f)
-                                                        )
-                                                    )
-                                                )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.HealthAndSafety,
-                                                contentDescription = null,
-                                                tint = if (c.isDark) Color(0xFF67E8F9) else AccentSteps,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (isConnected) "Pebble Qore 2 Connected" else "Connect Health Connect",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = c.ink,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val syncSub = if (isConnected) {
-                                                "${Formatters.formatSourceName(selectedSource)} · Drag down from top to sync"
-                                            } else {
-                                                "Tap to authorize steps, sleep, HR, HRV, SpO₂ & temp"
-                                            }
-                                            Text(
-                                                text = syncSub,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = c.inkMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                            contentDescription = if (isConnected) "Open Devices & Settings" else "Connect Health Connect",
-                                            tint = c.inkMuted,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         if (!isConnected) {
                             AuroraActionBanner(
                                 icon = Icons.Rounded.HealthAndSafety,
@@ -474,77 +451,93 @@ fun HomeScreen(
                             )
                         }
 
-                        // Today's Vitals & Energy 2x2 Grid
-                        Text(
-                            text = "Today's vitals & energy",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = c.ink,
-                            modifier = Modifier.padding(top = 4.dp, start = 2.dp)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        // Today's Vitals & Energy Frozen Glass Panel containing 2x2 frosted tiles
+                        FrostedGlassSurface(
+                            shape = RoundedCornerShape(28.dp),
+                            borderWidth = 1.dp,
+                            elevation = if (c.isDark) 12.dp else 8.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_vitals_energy_glass_panel")
                         ) {
-                            StaggeredMetricEntrance(index = 4, modifier = Modifier.weight(1f)) {
-                                MetricPillCard(
-                                    icon = Icons.Rounded.GraphicEq,
-                                    iconTint = AccentHrv,
-                                    iconBg = c.hrvBg,
-                                    value = Formatters.formatDecimal(homeState.latestHrv, 0, " ms"),
-                                    label = "HRV",
-                                    glowColor = AccentHrv,
-                                    secondaryGlowColor = SpectrumCyan,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = { onNavigate(AppTab.VITALS) }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = "Today's vitals & energy",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = c.ink,
+                                    modifier = Modifier.padding(start = 4.dp, top = 2.dp)
                                 )
-                            }
-                            StaggeredMetricEntrance(index = 5, modifier = Modifier.weight(1f)) {
-                                MetricPillCard(
-                                    icon = Icons.Rounded.WaterDrop,
-                                    iconTint = AccentSpO2,
-                                    iconBg = c.spo2Bg,
-                                    value = Formatters.formatDecimal(homeState.latestSpO2, 0, "%"),
-                                    label = "SpO₂",
-                                    glowColor = AccentSpO2,
-                                    secondaryGlowColor = SpectrumEmerald,
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = { onNavigate(AppTab.VITALS) }
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StaggeredMetricEntrance(index = 6, modifier = Modifier.weight(1f)) {
-                                MetricPillCard(
-                                    icon = Icons.Rounded.Thermostat,
-                                    iconTint = AccentAmber,
-                                    iconBg = c.amberBg,
-                                    value = Formatters.formatTemperature(
-                                        homeState.latestTempCelsius,
-                                        unitSystem,
-                                        homeState.latestTempIsDelta
-                                    ),
-                                    label = if (homeState.latestTempIsDelta) "Skin Δ" else "Body temp",
-                                    glowColor = AccentAmber,
-                                    secondaryGlowColor = AccentHeart,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    StaggeredMetricEntrance(index = 4, modifier = Modifier.weight(1f)) {
+                                        MetricPillCard(
+                                            icon = Icons.Rounded.GraphicEq,
+                                            iconTint = AccentHrv,
+                                            iconBg = c.hrvBg,
+                                            value = Formatters.formatDecimal(homeState.latestHrv, 0, " ms"),
+                                            label = "HRV",
+                                            glowColor = AccentHrv,
+                                            secondaryGlowColor = SpectrumCyan,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { onNavigate(AppTab.VITALS) }
+                                        )
+                                    }
+                                    StaggeredMetricEntrance(index = 5, modifier = Modifier.weight(1f)) {
+                                        MetricPillCard(
+                                            icon = Icons.Rounded.WaterDrop,
+                                            iconTint = AccentSpO2,
+                                            iconBg = c.spo2Bg,
+                                            value = Formatters.formatDecimal(homeState.latestSpO2, 0, "%"),
+                                            label = "SpO₂",
+                                            glowColor = AccentSpO2,
+                                            secondaryGlowColor = SpectrumEmerald,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { onNavigate(AppTab.VITALS) }
+                                        )
+                                    }
+                                }
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    onClick = { onNavigate(AppTab.VITALS) }
-                                )
-                            }
-                            StaggeredMetricEntrance(index = 7, modifier = Modifier.weight(1f)) {
-                                MetricPillCard(
-                                    icon = Icons.Rounded.LocalFireDepartment,
-                                    iconTint = AccentHeart,
-                                    iconBg = c.heartBg,
-                                    value = Formatters.formatInt(homeState.todayActivity.activeCaloriesKcal, " kcal"),
-                                    label = "Active kcal",
-                                    glowColor = AccentHeart,
-                                    secondaryGlowColor = AccentAmber,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onClick = { onNavigate(AppTab.ACTIVITY) }
-                                )
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    StaggeredMetricEntrance(index = 6, modifier = Modifier.weight(1f)) {
+                                        MetricPillCard(
+                                            icon = Icons.Rounded.Thermostat,
+                                            iconTint = AccentAmber,
+                                            iconBg = c.amberBg,
+                                            value = Formatters.formatTemperature(
+                                                homeState.latestTempCelsius,
+                                                unitSystem,
+                                                homeState.latestTempIsDelta
+                                            ),
+                                            label = if (homeState.latestTempIsDelta) "Skin Δ" else "Body temp",
+                                            glowColor = AccentAmber,
+                                            secondaryGlowColor = AccentHeart,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { onNavigate(AppTab.VITALS) }
+                                        )
+                                    }
+                                    StaggeredMetricEntrance(index = 7, modifier = Modifier.weight(1f)) {
+                                        MetricPillCard(
+                                            icon = Icons.Rounded.LocalFireDepartment,
+                                            iconTint = AccentHeart,
+                                            iconBg = c.heartBg,
+                                            value = Formatters.formatInt(homeState.todayActivity.activeCaloriesKcal, " kcal"),
+                                            label = "Active kcal",
+                                            glowColor = AccentHeart,
+                                            secondaryGlowColor = AccentAmber,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = { onNavigate(AppTab.ACTIVITY) }
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -557,7 +550,7 @@ fun HomeScreen(
                             emptyHint = "Sync Pebble Qore 2 via Health Connect to plot steps"
                         )
 
-                        // High-contrast dark card showing REAL personalized analysis vs user profile + archive count
+                        // High-contrast smoked Frozen Glass card showing real personalized analysis
                         val totalArchived = archiveStats.activityDaysCount +
                             archiveStats.sleepSessionsCount + archiveStats.vitalSamplesCount
                         SpotlightArchiveCard(
@@ -571,134 +564,54 @@ fun HomeScreen(
                         )
                     }
                 }
-
-                // 3 Floating Stat Pills straddling the hero/sheet curve seamlessly
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 290.dp, start = 16.dp, end = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    StaggeredMetricEntrance(index = 0, modifier = Modifier.weight(1f)) {
-                        HeroQuickPill(
-                            icon = Icons.Rounded.Bedtime,
-                            tint = AccentSleep,
-                            bg = c.sleepBg,
-                            value = Formatters.formatDurationMinutes(homeState.latestSleep?.totalMinutes),
-                            label = "Sleep",
-                            onClick = { onNavigate(AppTab.SLEEP) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    StaggeredMetricEntrance(index = 1, modifier = Modifier.weight(1f)) {
-                        HeroQuickPill(
-                            icon = Icons.Rounded.Favorite,
-                            tint = AccentEmerald,
-                            bg = c.emeraldBg,
-                            value = homeState.latestRestingHr?.let { "${it.toInt()} bpm" } ?: Formatters.UNAVAILABLE,
-                            label = "Rest HR",
-                            onClick = { onNavigate(AppTab.VITALS) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    StaggeredMetricEntrance(index = 2, modifier = Modifier.weight(1f)) {
-                        HeroQuickPill(
-                            icon = Icons.AutoMirrored.Rounded.DirectionsWalk,
-                            tint = AccentSteps,
-                            bg = c.stepsBg,
-                            value = Formatters.formatSteps(homeState.todayActivity.steps),
-                            label = "Steps",
-                            onClick = { onNavigate(AppTab.ACTIVITY) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
             }
         }
     }
 }
 
 /**
- * Clean, truncation-proof floating pill card overlapping the bottom edge of the hero
- * with soft radial top glow and luminous gradient hairline border.
+ * Horizontal capsule stat pill matching the Sleep / Resting HR / Steps bar:
+ * solid crisp surface, subtle shadow, outlined icon on the left, bold value above muted label.
  */
 @Composable
 private fun HeroQuickPill(
-    icon: ImageVector,
-    tint: Color,
-    bg: Color,
     value: String,
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    icon: @Composable () -> Unit
 ) {
     val c = QoreTheme.colors
-    Surface(
-        color = c.card,
+    val haptics = rememberQoreHaptics()
+    FrostedGlassSurface(
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(
-            width = 1.2.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    tint.copy(alpha = if (c.isDark) 0.58f else 0.40f),
-                    c.outline.copy(alpha = if (c.isDark) 0.35f else 0.32f)
-                )
-            )
-        ),
+        borderWidth = 1.dp,
+        elevation = if (c.isDark) 10.dp else 7.dp,
+        elevated = false,
         modifier = modifier
-            .shadow(
-                elevation = if (c.isDark) 12.dp else 10.dp,
-                shape = RoundedCornerShape(22.dp),
-                ambientColor = tint.copy(alpha = if (c.isDark) 0.38f else 0.22f),
-                spotColor = tint.copy(alpha = if (c.isDark) 0.42f else 0.26f)
-            )
+            .defaultMinSize(minHeight = 56.dp)
             .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick)
+            .clickable {
+                haptics.tick()
+                onClick()
+            }
     ) {
-        Box(
-            modifier = Modifier.background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        tint.copy(alpha = if (c.isDark) 0.24f else 0.14f),
-                        Color.Transparent
-                    ),
-                    center = Offset(120f, 16f),
-                    radius = 180f
-                )
-            ),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    bg,
-                                    tint.copy(alpha = if (c.isDark) 0.35f else 0.22f)
-                                )
-                            )
-                        )
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = tint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
+            icon()
+            Spacer(modifier = Modifier.width(6.dp))
+            Column {
                 Text(
                     text = value,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
                         fontFeatureSettings = "tnum"
                     ),
                     color = c.ink,
@@ -706,17 +619,65 @@ private fun HeroQuickPill(
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.5.sp,
-                        letterSpacing = 0.1.sp
+                        lineHeight = 13.sp,
+                        letterSpacing = 0.sp
                     ),
                     color = c.inkMuted,
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun OutlinedFootprintsIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val strokePx = 1.45.dp.toPx()
+        val stroke = Stroke(width = strokePx)
+        val w = size.width
+        val h = size.height
+
+        // Left footprint (slightly higher)
+        rotate(degrees = -7f, pivot = Offset(w * 0.28f, h * 0.44f)) {
+            drawOval(
+                color = tint,
+                topLeft = Offset(w * 0.14f, h * 0.12f),
+                size = androidx.compose.ui.geometry.Size(w * 0.27f, h * 0.36f),
+                style = stroke
+            )
+            drawOval(
+                color = tint,
+                topLeft = Offset(w * 0.17f, h * 0.54f),
+                size = androidx.compose.ui.geometry.Size(w * 0.21f, h * 0.20f),
+                style = stroke
+            )
+        }
+
+        // Right footprint (slightly lower)
+        rotate(degrees = 7f, pivot = Offset(w * 0.72f, h * 0.56f)) {
+            drawOval(
+                color = tint,
+                topLeft = Offset(w * 0.59f, h * 0.24f),
+                size = androidx.compose.ui.geometry.Size(w * 0.27f, h * 0.36f),
+                style = stroke
+            )
+            drawOval(
+                color = tint,
+                topLeft = Offset(w * 0.62f, h * 0.66f),
+                size = androidx.compose.ui.geometry.Size(w * 0.21f, h * 0.20f),
+                style = stroke
+            )
         }
     }
 }

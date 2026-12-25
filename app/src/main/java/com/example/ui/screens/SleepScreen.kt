@@ -38,35 +38,37 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.model.DateRangeBounds
 import com.example.data.model.Formatters
-import com.example.data.model.RangeMode
 import com.example.data.model.SleepSummary
 import com.example.ui.SleepTabState
 import com.example.ui.components.AuroraHeaderWash
-import com.example.ui.components.RangeControlHeader
+import com.example.ui.components.FrostedGlassSurface
+import com.example.ui.components.CurvedDateStrip
+import com.example.ui.components.CurvedDateStripMath
 import com.example.ui.components.SleepBreakdownChartCard
 import com.example.ui.components.SleepHypnogramCard
 import com.example.ui.components.SleepRadialHeroSection
 import com.example.ui.components.SleepSessionDetailSheet
 import com.example.ui.components.SleepSessionTimerCard
+import com.example.ui.components.SleepTrendMath
 import com.example.ui.components.SpectrumBarChartCard
+import com.example.ui.components.WeeklySleepTrendCard
+import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.theme.AccentSleep
 import com.example.ui.theme.QoreTheme
+import java.time.LocalDate
 
 @Composable
 fun SleepScreen(
     state: SleepTabState,
-    rangeMode: RangeMode,
-    bounds: DateRangeBounds,
+    selectedDay: LocalDate,
     sleepGoalMinutes: Int,
-    onSelectMode: (RangeMode) -> Unit,
-    onShiftPeriod: (Boolean) -> Unit,
-    onOpenCustomPicker: () -> Unit,
+    onSelectDay: (LocalDate) -> Unit,
     onAdjustSleepGoal: (Int) -> Unit,
     onOpenDevices: () -> Unit
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     var selectedSession by remember { mutableStateOf<SleepSummary?>(null) }
     val latest = state.latest
     val delta = Formatters.computePercentDelta(
@@ -85,18 +87,26 @@ fun SleepScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column {
+                CurvedDateStrip(
+                    selectedDate = selectedDay,
+                    onSelectDate = onSelectDay,
+                    accentColor = AccentSleep
+                )
+            }
+
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
                         text = "Sleep",
                         style = MaterialTheme.typography.headlineLarge,
                         color = c.ink
                     )
                     Text(
-                        text = "${bounds.formatLabel()} · ${state.sessions.size} session(s) recorded",
+                        text = "${CurvedDateStripMath.formatReadableDaySubtitle(selectedDay)} · ${state.sessions.size} session(s) recorded",
                         style = MaterialTheme.typography.bodyMedium,
                         color = c.inkMuted
                     )
@@ -104,27 +114,21 @@ fun SleepScreen(
             }
 
             item {
-                RangeControlHeader(
-                    rangeMode = rangeMode,
-                    bounds = bounds,
-                    onSelectMode = onSelectMode,
-                    onShiftPeriod = onShiftPeriod,
-                    onOpenCustomPicker = onOpenCustomPicker
-                )
-            }
-
-            item {
                 SleepRadialHeroSection(
                     sessions = state.sessions,
                     sleepGoalMinutes = sleepGoalMinutes,
                     onAdjustSleepGoal = onAdjustSleepGoal,
-                    onOpenSessionDetail = { selectedSession = it }
+                    onOpenSessionDetail = { selectedSession = it },
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
             // Dedicated Sleep Session Stopwatch & Timer Card
             item {
-                SleepSessionTimerCard(sleepGoalMinutes = sleepGoalMinutes)
+                SleepSessionTimerCard(
+                    sleepGoalMinutes = sleepGoalMinutes,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
 
             // Sleep Stage Hypnogram
@@ -132,35 +136,54 @@ fun SleepScreen(
                 SleepHypnogramCard(
                     stages = latest?.stages.orEmpty(),
                     startMillis = latest?.startEpochMillis ?: 0L,
-                    endMillis = latest?.endEpochMillis ?: 1L
+                    endMillis = latest?.endEpochMillis ?: 1L,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
             // Detailed Proportional Sleep Stage Breakdown Chart
             item {
-                SleepBreakdownChartCard(sessions = state.sessions)
+                SleepBreakdownChartCard(
+                    sessions = state.sessions,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            // Weekly Sleep Duration & Deep Sleep Trend Chart (Canvas + Average Reference Lines)
+            item {
+                val trendPoints = state.weeklyTrendPoints.ifEmpty {
+                    SleepTrendMath.buildWeeklyPoints(selectedDay, emptyList())
+                }
+                WeeklySleepTrendCard(
+                    points = trendPoints,
+                    sleepGoalMinutes = sleepGoalMinutes,
+                    selectedDay = selectedDay,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
 
             item {
                 SpectrumBarChartCard(
-                    title = "Average sleep duration",
+                    title = "Sleep duration",
                     headlineValue = Formatters.formatDurationMinutes(state.avgDurationMinutes),
                     deltaBadge = Formatters.formatDeltaPill(delta)?.let { "↗ $it vs prev" },
                     deltaPositive = (delta ?: 0.0) >= 0.0,
                     points = state.durationSeries,
                     valueFormatter = { v -> Formatters.formatDurationMinutes(v.toInt()) },
-                    emptyHint = "No sleep sessions synced in this range"
+                    emptyHint = "No sleep sessions synced for this week",
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
             if (state.sessions.isEmpty()) {
                 item {
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                        borderWidth = 1.dp,
+                        elevation = 6.dp,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .testTag("sleep_empty_guidance")
                     ) {
                         Column(
@@ -168,7 +191,7 @@ fun SleepScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "No sleep sessions synced",
+                                text = "No sleep session recorded",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = c.ink
                             )
@@ -178,7 +201,10 @@ fun SleepScreen(
                                 color = c.inkMuted
                             )
                             OutlinedButton(
-                                onClick = onOpenDevices,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenDevices()
+                                },
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -195,19 +221,24 @@ fun SleepScreen(
                     Text(
                         text = "Session log",
                         style = MaterialTheme.typography.titleMedium,
-                        color = c.ink
+                        color = c.ink,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
                 items(state.sessions, key = { it.sessionId }) { session ->
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
+                        borderWidth = 1.dp,
+                        elevation = 5.dp,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .testTag("sleep_session_${session.sessionId}")
-                            .clickable { selectedSession = session }
+                            .clickable {
+                                haptics.tick()
+                                selectedSession = session
+                            }
                     ) {
                         Row(
                             modifier = Modifier

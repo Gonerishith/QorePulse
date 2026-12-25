@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,9 +81,14 @@ import com.example.data.model.Formatters
 import com.example.data.model.HealthConnectAvailability
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.UnitSystem
+import com.example.BuildConfig
 import com.example.data.prefs.AppPreferences
+import com.example.data.update.UpdateStage
+import com.example.data.update.UpdateUiState
 import com.example.ui.components.AuroraActionBanner
 import com.example.ui.components.AuroraHeaderWash
+import com.example.ui.components.FrostedGlassSurface
+import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentHeart
 import com.example.ui.theme.AccentSteps
@@ -114,6 +120,7 @@ fun DevicesScreen(
     onToggleBackgroundSync: (Boolean) -> Unit,
     onSelectSyncInterval: (Int) -> Unit,
     onSelectSource: (String?) -> Unit,
+    onOpenBlePairing: () -> Unit,
     onScanBle: () -> Unit,
     onStopBleScan: () -> Unit,
     onRefreshBleKnown: () -> Unit,
@@ -126,14 +133,23 @@ fun DevicesScreen(
     onToggleNotifications: (Boolean) -> Unit,
     onToggleNotifyGoal: (Boolean) -> Unit,
     onToggleNotifySync: (Boolean) -> Unit,
+    updateState: UpdateUiState,
+    onSaveGithubRepo: (String) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onCheckForUpdates: () -> Unit,
+    onOpenUpdateDialog: () -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
     onClearArchive: () -> Unit
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     var showClearDialog by remember { mutableStateOf(false) }
     var hideUnnamedBle by remember { mutableStateOf(true) }
     var manualMacInput by remember { mutableStateOf("") }
+    var githubRepoInput by remember(preferences.githubRepoSlug) {
+        mutableStateOf(preferences.githubRepoSlug)
+    }
 
     Box(
         modifier = Modifier
@@ -179,10 +195,10 @@ fun DevicesScreen(
                     String.format(Locale.getDefault(), "%.1f kg", p.weightKg).removeSuffix(".0 kg")
                         .let { if (it.endsWith("kg")) it else "$it kg" }
                 }
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -223,7 +239,10 @@ fun DevicesScreen(
                             )
                         }
                         OutlinedButton(
-                            onClick = onEditProfile,
+                            onClick = {
+                                haptics.tick()
+                                onEditProfile()
+                            },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("devices_edit_profile_btn")
                         ) {
@@ -235,10 +254,11 @@ fun DevicesScreen(
 
             // ── Health Connect Card ───────────────────────────────────────────
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
+                    accentTint = AccentEmerald,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
@@ -280,7 +300,10 @@ fun DevicesScreen(
                         Spacer(modifier = Modifier.height(14.dp))
                         if (hcAvailability != HealthConnectAvailability.AVAILABLE) {
                             Button(
-                                onClick = onInstallHealthConnect,
+                                onClick = {
+                                    haptics.confirm()
+                                    onInstallHealthConnect()
+                                },
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
                                 modifier = Modifier
@@ -292,7 +315,10 @@ fun DevicesScreen(
                             }
                         } else {
                             OutlinedButton(
-                                onClick = onRequestHealthPermissions,
+                                onClick = {
+                                    haptics.tick()
+                                    onRequestHealthPermissions()
+                                },
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -323,7 +349,10 @@ fun DevicesScreen(
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
                                     TextButton(
-                                        onClick = onOpenHealthConnectSettings,
+                                        onClick = {
+                                            haptics.tick()
+                                            onOpenHealthConnectSettings()
+                                        },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier.testTag("devices_open_hc_settings_btn")
                                     ) {
@@ -400,7 +429,10 @@ fun DevicesScreen(
                                 Switch(
                                     checked = bgActive,
                                     enabled = permissionState.backgroundReadSupported && permissionState.hasAnyForeground,
-                                    onCheckedChange = onToggleBackgroundSync,
+                                    onCheckedChange = {
+                                        haptics.tick()
+                                        onToggleBackgroundSync(it)
+                                    },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = c.onActivePill,
                                         checkedTrackColor = AccentEmerald
@@ -421,7 +453,10 @@ fun DevicesScreen(
                                     listOf(1, 6, 12, 24).forEach { hrs ->
                                         FilterChip(
                                             selected = preferences.syncIntervalHours == hrs,
-                                            onClick = { onSelectSyncInterval(hrs) },
+                                            onClick = {
+                                                haptics.tick()
+                                                onSelectSyncInterval(hrs)
+                                            },
                                             label = { Text("${hrs}h") },
                                             modifier = Modifier.testTag("bg_interval_${hrs}h")
                                         )
@@ -457,13 +492,19 @@ fun DevicesScreen(
                             ) {
                                 FilterChip(
                                     selected = preferences.selectedSource == null,
-                                    onClick = { onSelectSource(null) },
+                                    onClick = {
+                                        haptics.tick()
+                                        onSelectSource(null)
+                                    },
                                     label = { Text("All Sources") }
                                 )
                                 distinctSources.forEach { pkg ->
                                     FilterChip(
                                         selected = preferences.selectedSource == pkg,
-                                        onClick = { onSelectSource(pkg) },
+                                        onClick = {
+                                            haptics.tick()
+                                            onSelectSource(pkg)
+                                        },
                                         label = { Text(Formatters.formatSourceName(pkg)) }
                                     )
                                 }
@@ -475,10 +516,11 @@ fun DevicesScreen(
 
             // ── Standard BLE GATT Scanner & Diagnostics ───────────────────────
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
+                    accentTint = AccentSteps,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
@@ -525,7 +567,10 @@ fun DevicesScreen(
                                 bleState.connectionStatus == BleConnectionStatus.CONNECTING
                             ) {
                                 OutlinedButton(
-                                    onClick = onDisconnectBle,
+                                    onClick = {
+                                        haptics.tick()
+                                        onDisconnectBle()
+                                    },
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.testTag("ble_disconnect_btn")
                                 ) {
@@ -545,9 +590,37 @@ fun DevicesScreen(
                         }
 
                         Button(
-                            onClick = { if (bleState.isScanning) onStopBleScan() else onScanBle() },
+                            onClick = {
+                                haptics.confirm()
+                                onOpenBlePairing()
+                            },
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_ble_pairing_screen_btn")
+                        ) {
+                            Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (bleState.connectionStatus == BleConnectionStatus.CONNECTED) {
+                                    val hrBadge = bleState.liveHeartRateBpm?.let { " · $it bpm" }.orEmpty()
+                                    "Open Live Telemetry Stream$hrBadge"
+                                } else {
+                                    "Open Pebble Qore 2 Scanner & Pairing"
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                haptics.tick()
+                                if (bleState.isScanning) onStopBleScan() else onScanBle()
+                            },
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
@@ -555,16 +628,16 @@ fun DevicesScreen(
                         ) {
                             if (bleState.isScanning) {
                                 CircularProgressIndicator(
-                                    color = c.onActivePill,
+                                    color = c.ink,
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Stop scanning")
+                                Text("Stop quick scan", color = c.ink)
                             } else {
-                                Icon(Icons.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Bluetooth, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Scan nearby BLE devices")
+                                Text("Quick scan inline", color = c.ink)
                             }
                         }
 
@@ -682,7 +755,10 @@ fun DevicesScreen(
                                 color = c.ink
                             )
                             TextButton(
-                                onClick = onRefreshBleKnown,
+                                onClick = {
+                                    haptics.tick()
+                                    onRefreshBleKnown()
+                                },
                                 modifier = Modifier.testTag("ble_refresh_known_btn")
                             ) {
                                 Text(
@@ -712,7 +788,10 @@ fun DevicesScreen(
                                         .padding(vertical = 3.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .testTag("ble_known_${device.address}")
-                                        .clickable { onConnectBle(device) }
+                                        .clickable {
+                                            haptics.tick()
+                                            onConnectBle(device)
+                                        }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -769,7 +848,10 @@ fun DevicesScreen(
                                 )
                                 FilterChip(
                                     selected = hideUnnamedBle,
-                                    onClick = { hideUnnamedBle = !hideUnnamedBle },
+                                    onClick = {
+                                        haptics.tick()
+                                        hideUnnamedBle = !hideUnnamedBle
+                                    },
                                     label = { Text("Hide unnamed") },
                                     modifier = Modifier.testTag("ble_hide_unnamed_chip")
                                 )
@@ -790,7 +872,10 @@ fun DevicesScreen(
                                             .fillMaxWidth()
                                             .padding(vertical = 3.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .clickable { onConnectBle(device) }
+                                            .clickable {
+                                                haptics.tick()
+                                                onConnectBle(device)
+                                            }
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -846,7 +931,10 @@ fun DevicesScreen(
                                     .testTag("ble_manual_mac_input")
                             )
                             Button(
-                                onClick = { onConnectBleByAddress(manualMacInput) },
+                                onClick = {
+                                    haptics.confirm()
+                                    onConnectBleByAddress(manualMacInput)
+                                },
                                 enabled = manualMacInput.trim().length >= 17,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = c.activePill, contentColor = c.onActivePill),
@@ -881,10 +969,10 @@ fun DevicesScreen(
             // ── Opt-in Local Notifications ───────────────────────────────────
             item {
                 val notifActive = preferences.notificationsEnabled && notificationsGranted
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
@@ -932,7 +1020,10 @@ fun DevicesScreen(
                             }
                             Switch(
                                 checked = notifActive,
-                                onCheckedChange = onToggleNotifications,
+                                onCheckedChange = {
+                                    haptics.tick()
+                                    onToggleNotifications(it)
+                                },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = c.onActivePill,
                                     checkedTrackColor = AccentEmerald
@@ -960,7 +1051,10 @@ fun DevicesScreen(
                                 }
                                 Switch(
                                     checked = preferences.notifyBackgroundSync,
-                                    onCheckedChange = onToggleNotifySync,
+                                    onCheckedChange = {
+                                        haptics.tick()
+                                        onToggleNotifySync(it)
+                                    },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = c.onActivePill,
                                         checkedTrackColor = AccentSteps
@@ -984,7 +1078,10 @@ fun DevicesScreen(
                                 }
                                 Switch(
                                     checked = preferences.notifyGoalReached,
-                                    onCheckedChange = onToggleNotifyGoal,
+                                    onCheckedChange = {
+                                        haptics.tick()
+                                        onToggleNotifyGoal(it)
+                                    },
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = c.onActivePill,
                                         checkedTrackColor = AccentEmerald
@@ -1006,10 +1103,10 @@ fun DevicesScreen(
                 }
                 var pinFeedback by remember { mutableStateOf<String?>(null) }
 
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
@@ -1071,6 +1168,7 @@ fun DevicesScreen(
                                 if (canPin) {
                                     OutlinedButton(
                                         onClick = {
+                                            haptics.confirm()
                                             val ok = runCatching {
                                                 widgetManager?.requestPinAppWidget(
                                                     ComponentName(context, providerCls),
@@ -1109,10 +1207,10 @@ fun DevicesScreen(
 
             // ── Settings (Appearance, Units & Manual Sync) ────────────────────
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings_section_card")
@@ -1124,7 +1222,7 @@ fun DevicesScreen(
                             color = c.ink
                         )
                         Text(
-                            text = "Theme, units & manual Health Connect sync",
+                            text = "Theme, units, sync & in-app GitHub updates",
                             style = MaterialTheme.typography.bodySmall,
                             color = c.inkMuted
                         )
@@ -1142,7 +1240,10 @@ fun DevicesScreen(
                                         .height(48.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .testTag("theme_${mode.name.lowercase()}")
-                                        .clickable { onSetThemeMode(mode) }
+                                        .clickable {
+                                            if (!active) haptics.tick()
+                                            onSetThemeMode(mode)
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
@@ -1168,7 +1269,10 @@ fun DevicesScreen(
                                         .height(48.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .testTag("unit_${unit.name.lowercase()}")
-                                        .clickable { onSetUnitSystem(unit) }
+                                        .clickable {
+                                            if (!active) haptics.tick()
+                                            onSetUnitSystem(unit)
+                                        }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
@@ -1197,7 +1301,10 @@ fun DevicesScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
-                            onClick = onSync,
+                            onClick = {
+                                haptics.confirm()
+                                onSync()
+                            },
                             enabled = !isSyncing,
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -1223,6 +1330,158 @@ fun DevicesScreen(
                                 Text("Sync Health Connect")
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+                        HorizontalDivider(color = c.outline.copy(alpha = 0.55f))
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "App Updates",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = c.ink
+                            )
+                            Surface(
+                                color = c.ghostTrack,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = preferences.installedReleaseTag ?: "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        val updateSubtitle = when {
+                            !updateState.statusNote.isNullOrBlank() -> updateState.statusNote!!
+                            preferences.githubRepoSlug.isBlank() ->
+                                "Set your GitHub repo (owner/repo) once to get automatic APK update pop-ups"
+                            preferences.lastUpdateCheckMillis != null -> {
+                                val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+                                "Last checked ${fmt.format(Date(preferences.lastUpdateCheckMillis))}"
+                            }
+                            else -> "Checks ${preferences.githubRepoSlug} GitHub Releases"
+                        }
+                        Text(
+                            text = updateSubtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                updateState.release != null -> AccentEmerald
+                                !updateState.errorMessage.isNullOrBlank() -> AccentHeart
+                                else -> c.inkMuted
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = githubRepoInput,
+                                onValueChange = { githubRepoInput = it },
+                                placeholder = { Text("owner/QorePulse") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_github_repo_input")
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.confirm()
+                                    onSaveGithubRepo(githubRepoInput)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("settings_github_repo_save_btn")
+                            ) {
+                                Text("Save", color = c.ink)
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Auto-check updates on launch",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = c.ink
+                                )
+                                Text(
+                                    text = "Pop up automatically when a new GitHub Release is out",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkMuted
+                                )
+                            }
+                            Switch(
+                                checked = preferences.autoCheckUpdates,
+                                onCheckedChange = {
+                                    haptics.tick()
+                                    onToggleAutoCheckUpdates(it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = c.onActivePill,
+                                    checkedTrackColor = AccentEmerald
+                                ),
+                                modifier = Modifier.testTag("settings_auto_update_switch")
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val hasReadyUpdate = updateState.release != null
+                        val isCheckingUpdates = updateState.stage == UpdateStage.CHECKING
+                        Button(
+                            onClick = {
+                                haptics.confirm()
+                                if (hasReadyUpdate) {
+                                    onOpenUpdateDialog()
+                                } else {
+                                    val typed = githubRepoInput.trim()
+                                    if (typed.isNotEmpty() && typed != preferences.githubRepoSlug) {
+                                        onSaveGithubRepo(typed)
+                                    } else {
+                                        onCheckForUpdates()
+                                    }
+                                }
+                            },
+                            enabled = !isCheckingUpdates,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (hasReadyUpdate) AccentEmerald else c.ghostTrack,
+                                contentColor = if (hasReadyUpdate) c.onActivePill else c.ink
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_check_update_btn")
+                        ) {
+                            if (isCheckingUpdates) {
+                                CircularProgressIndicator(
+                                    color = c.ink,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Checking GitHub Releases…", color = c.ink)
+                            } else if (hasReadyUpdate) {
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Update to ${updateState.release?.tagName ?: "latest"}")
+                            } else {
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Check for updates")
+                            }
+                        }
                     }
                 }
             }
@@ -1238,10 +1497,10 @@ fun DevicesScreen(
                 )
             }
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 6.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1251,7 +1510,10 @@ fun DevicesScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
-                            onClick = onExportJson,
+                            onClick = {
+                                haptics.confirm()
+                                onExportJson()
+                            },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -1263,7 +1525,10 @@ fun DevicesScreen(
                             Text("Export JSON", color = c.ink)
                         }
                         OutlinedButton(
-                            onClick = { showClearDialog = true },
+                            onClick = {
+                                haptics.tick()
+                                showClearDialog = true
+                            },
                             shape = RoundedCornerShape(999.dp),
                             border = BorderStroke(1.dp, AccentHeart.copy(alpha = 0.45f)),
                             modifier = Modifier
@@ -1283,10 +1548,10 @@ fun DevicesScreen(
             if (recentLogs.isNotEmpty()) {
                 item {
                     val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                        borderWidth = 1.dp,
+                        elevation = 6.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(18.dp)) {
@@ -1338,6 +1603,7 @@ fun DevicesScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        haptics.confirm()
                         showClearDialog = false
                         onClearArchive()
                     }
@@ -1346,7 +1612,10 @@ fun DevicesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
+                TextButton(onClick = {
+                    haptics.tick()
+                    showClearDialog = false
+                }) {
                     Text("Cancel")
                 }
             }

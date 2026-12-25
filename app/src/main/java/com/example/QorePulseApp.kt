@@ -8,6 +8,7 @@ import com.example.data.health.HealthSyncScheduler
 import com.example.data.prefs.UserPreferencesRepository
 import com.example.data.repository.ExportRepository
 import com.example.data.repository.HealthRepository
+import com.example.data.update.GithubUpdateRepository
 
 class AppContainer(val application: Application) {
     val database: QoreDatabase = QoreDatabase.getInstance(application)
@@ -27,6 +28,7 @@ class AppContainer(val application: Application) {
         context = application,
         dao = database.qoreDao()
     )
+    val githubUpdateRepository: GithubUpdateRepository = GithubUpdateRepository(application)
 }
 
 class QorePulseApp : Application() {

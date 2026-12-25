@@ -1,15 +1,23 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,20 +46,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Bedtime
-import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -64,7 +77,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -77,6 +95,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AppTab
 import com.example.data.model.DateRangeBounds
 import com.example.data.model.RangeMode
+import com.example.ui.theme.AccentEmerald
+import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
 import com.example.ui.theme.SpectrumAmber
 import com.example.ui.theme.SpectrumCyan
@@ -87,30 +107,12 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Ambient pastel aurora haze drawn at the top of light/dark screens (from Reference Screenshots 2 & 3).
+ * Diffused arctic frost ambient haze drawn at the top of light/dark screens so Frozen Glass
+ * cards and bars float gently over soft blurred cool light.
  */
 @Composable
 fun AuroraHeaderWash(modifier: Modifier = Modifier) {
-    val c = QoreTheme.colors
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(220.dp)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(c.auroraPink.copy(alpha = if (c.isDark) 0.55f else 0.72f), Color.Transparent),
-                    center = Offset(780f, 80f),
-                    radius = 640f
-                )
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(c.auroraSky.copy(alpha = if (c.isDark) 0.45f else 0.65f), Color.Transparent),
-                    center = Offset(180f, 40f),
-                    radius = 520f
-                )
-            )
-    )
+    FrostedAmbientBackdrop(modifier = modifier, height = 260.dp)
 }
 
 /**
@@ -223,14 +225,14 @@ fun SegmentedSpectrumRing(
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = if (size >= 160.dp) 22.dp else 14.dp)
+            modifier = Modifier.padding(horizontal = if (size >= 160.dp) 22.dp else 12.dp)
         ) {
             val numberFontSize = when {
                 size >= 170.dp && centerValue.length <= 5 -> 40.sp
                 size >= 170.dp -> 28.sp
-                centerValue.length <= 3 -> 28.sp
-                centerValue.length <= 5 -> 22.sp
-                else -> 18.sp
+                centerValue.length <= 3 -> 26.sp
+                centerValue.length <= 5 -> 21.sp
+                else -> 17.sp
             }
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
@@ -239,7 +241,8 @@ fun SegmentedSpectrumRing(
                         fontSize = numberFontSize,
                         lineHeight = numberFontSize * 1.05f,
                         fontWeight = FontWeight.Light,
-                        letterSpacing = (-0.8).sp
+                        letterSpacing = (-0.6).sp,
+                        fontFeatureSettings = "tnum"
                     ),
                     color = valueColor,
                     maxLines = 1,
@@ -259,12 +262,12 @@ fun SegmentedSpectrumRing(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(1.dp))
+            Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = caption.uppercase(),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = if (size >= 160.dp) 10.sp else 8.5.sp,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.9.sp
                 ),
                 color = resolvedCaptionColor,
                 maxLines = 1,
@@ -285,12 +288,13 @@ fun FloatingPillNavBar(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val items = listOf(
         Triple(AppTab.HOME, "Home", Icons.Rounded.Home to Icons.Outlined.Home),
         Triple(AppTab.ACTIVITY, "Activity", Icons.Rounded.DirectionsRun to Icons.Outlined.DirectionsRun),
         Triple(AppTab.SLEEP, "Sleep", Icons.Rounded.Bedtime to Icons.Outlined.Bedtime),
         Triple(AppTab.VITALS, "Vitals", Icons.Rounded.Favorite to Icons.Outlined.FavoriteBorder),
-        Triple(AppTab.DEVICES, "Devices", Icons.Rounded.Bluetooth to Icons.Outlined.Bluetooth)
+        Triple(AppTab.DEVICES, "Profile", Icons.Rounded.Person to Icons.Outlined.Person)
     )
 
     Box(
@@ -300,19 +304,14 @@ fun FloatingPillNavBar(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        Surface(
-            color = c.card.copy(alpha = if (c.isDark) 0.96f else 0.98f),
+        FrostedGlassSurface(
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+            borderWidth = 1.dp,
+            elevation = if (c.isDark) 20.dp else 14.dp,
+            elevated = true,
             modifier = Modifier
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = RoundedCornerShape(999.dp),
-                    ambientColor = Color.Black.copy(alpha = if (c.isDark) 0.5f else 0.12f),
-                    spotColor = Color.Black.copy(alpha = if (c.isDark) 0.5f else 0.14f)
-                )
         ) {
             Row(
                 modifier = Modifier
@@ -340,7 +339,10 @@ fun FloatingPillNavBar(
                             .background(bg)
                             .testTag("nav_${tab.route}")
                             .semantics { contentDescription = label }
-                            .clickable(role = Role.Tab) { onSelectTab(tab) }
+                            .clickable(role = Role.Tab) {
+                                if (tab != selectedTab) haptics.tick()
+                                onSelectTab(tab)
+                            }
                     ) {
                         Icon(
                             imageVector = if (selected) icons.first else icons.second,
@@ -413,55 +415,57 @@ fun MetricPillCard(
     onClick: (() -> Unit)? = null
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val cardBorder = if (glowColor != null) {
-        val sec = secondaryGlowColor ?: glowColor
-        BorderStroke(
-            width = 1.2.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    glowColor.copy(alpha = if (c.isDark) 0.58f else 0.42f),
-                    c.outline.copy(alpha = if (c.isDark) 0.35f else 0.28f),
-                    sec.copy(alpha = if (c.isDark) 0.42f else 0.28f)
-                )
-            )
-        )
+        FrostedGlass.border(c = c, width = 1.dp, accentTint = glowColor)
     } else {
-        BorderStroke(1.dp, c.outline.copy(alpha = 0.6f))
+        FrostedGlass.border(c = c, width = 1.dp)
+    }
+
+    val shadowColor = if (glowColor != null) {
+        glowColor.copy(alpha = if (c.isDark) 0.22f else 0.12f)
+    } else {
+        if (c.isDark) Color.Black.copy(alpha = 0.40f) else Color(0xFF334155).copy(alpha = 0.08f)
     }
 
     val surfaceModifier = modifier
-        .then(
-            if (glowColor != null) {
-                Modifier.shadow(
-                    elevation = if (c.isDark) 10.dp else 8.dp,
-                    shape = RoundedCornerShape(22.dp),
-                    ambientColor = glowColor.copy(alpha = if (c.isDark) 0.32f else 0.18f),
-                    spotColor = glowColor.copy(alpha = if (c.isDark) 0.36f else 0.22f)
-                )
-            } else Modifier
+        .shadow(
+            elevation = if (glowColor != null) 9.dp else 5.dp,
+            shape = RoundedCornerShape(22.dp),
+            ambientColor = shadowColor,
+            spotColor = shadowColor
         )
         .clip(RoundedCornerShape(22.dp))
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .then(
+            if (onClick != null) Modifier.clickable {
+                haptics.tick()
+                onClick()
+            } else Modifier
+        )
 
     Surface(
-        color = c.card,
+        color = Color.Transparent,
         shape = RoundedCornerShape(22.dp),
         border = cardBorder,
         modifier = surfaceModifier
     ) {
         Box(
-            modifier = if (glowColor != null) {
-                Modifier.background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            glowColor.copy(alpha = if (c.isDark) 0.22f else 0.12f),
-                            Color.Transparent
-                        ),
-                        center = Offset(48f, 44f),
-                        radius = 240f
-                    )
+            modifier = Modifier
+                .frostedGlassFill()
+                .then(
+                    if (glowColor != null) {
+                        Modifier.background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    glowColor.copy(alpha = if (c.isDark) 0.12f else 0.07f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(48f, 44f),
+                                radius = 220f
+                            )
+                        )
+                    } else Modifier
                 )
-            } else Modifier
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
@@ -546,12 +550,13 @@ fun RangeControlHeader(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     Column(modifier = modifier.fillMaxWidth()) {
-        // Floating pill switcher
-        Surface(
-            color = c.card,
+        // Floating Frozen Glass pill switcher
+        FrostedGlassSurface(
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+            borderWidth = 1.dp,
+            elevation = 6.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -579,6 +584,7 @@ fun RangeControlHeader(
                             .background(bg)
                             .testTag("range_${mode.name.lowercase()}")
                             .clickable {
+                                haptics.tick()
                                 if (mode == RangeMode.CUSTOM) onOpenCustomPicker()
                                 else onSelectMode(mode)
                             }
@@ -611,7 +617,10 @@ fun RangeControlHeader(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             IconButton(
-                onClick = { onShiftPeriod(false) },
+                onClick = {
+                    haptics.tick()
+                    onShiftPeriod(false)
+                },
                 enabled = rangeMode != RangeMode.CUSTOM,
                 modifier = Modifier.testTag("period_prev_btn")
             ) {
@@ -627,11 +636,17 @@ fun RangeControlHeader(
                 color = c.inkMuted,
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { onOpenCustomPicker() }
+                    .clickable {
+                        haptics.tick()
+                        onOpenCustomPicker()
+                    }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             )
             IconButton(
-                onClick = { onShiftPeriod(true) },
+                onClick = {
+                    haptics.tick()
+                    onShiftPeriod(true)
+                },
                 enabled = rangeMode != RangeMode.CUSTOM,
                 modifier = Modifier.testTag("period_next_btn")
             ) {
@@ -646,7 +661,7 @@ fun RangeControlHeader(
 }
 
 /**
- * Soft pastel iridescent banner adapted from Reference Screenshot 2 for sync/source status.
+ * Refined Frozen Glass action banner for sync/source status.
  */
 @Composable
 fun AuroraActionBanner(
@@ -658,27 +673,17 @@ fun AuroraActionBanner(
     actionTestTag: String = "banner_action_btn"
 ) {
     val c = QoreTheme.colors
-    val gradient = Brush.horizontalGradient(
-        colors = if (c.isDark) listOf(
-            Color(0xFF2D1E2E),
-            Color(0xFF21203B),
-            Color(0xFF162C3D),
-            Color(0xFF143129)
-        ) else listOf(
-            Color(0xFFFDE8EF),
-            Color(0xFFEEE8FD),
-            Color(0xFFE1F1FE),
-            Color(0xFFD9F7EC)
-        )
-    )
-    Surface(
+    val haptics = rememberQoreHaptics()
+    FrostedGlassSurface(
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.5f)),
+        borderWidth = 1.dp,
+        elevation = 8.dp,
+        elevated = true,
+        accentTint = AccentSteps,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
-                .background(gradient)
                 .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -687,7 +692,7 @@ fun AuroraActionBanner(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(CircleShape)
-                    .background(c.card.copy(alpha = 0.65f))
+                    .background(c.stepsBg.copy(alpha = if (c.isDark) 0.78f else 0.88f))
             ) {
                 Icon(
                     imageVector = icon,
@@ -712,7 +717,10 @@ fun AuroraActionBanner(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .testTag(actionTestTag)
-                    .clickable(onClick = onAction)
+                    .clickable {
+                        haptics.confirm()
+                        onAction()
+                    }
             ) {
                 Text(
                     text = actionLabel,
@@ -738,13 +746,49 @@ fun SpotlightArchiveCard(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
+    val darkGlassRim = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (c.isDark) 0.28f else 0.22f),
+            Color.White.copy(alpha = 0.08f),
+            SpectrumCyan.copy(alpha = if (c.isDark) 0.20f else 0.16f)
+        )
+    )
+    val darkGlassFill = Brush.verticalGradient(
+        colors = listOf(
+            c.spotlightCard.copy(alpha = if (c.isDark) 0.86f else 0.90f),
+            c.spotlightCard.copy(alpha = if (c.isDark) 0.72f else 0.82f)
+        )
+    )
+    val darkGlassSheen = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.12f),
+            Color.Transparent,
+            Color.White.copy(alpha = 0.03f)
+        ),
+        start = Offset(0f, 0f),
+        end = Offset(620f, 420f)
+    )
     Surface(
-        color = c.spotlightCard,
+        color = Color.Transparent,
         shape = RoundedCornerShape(28.dp),
-        border = if (c.isDark) BorderStroke(1.dp, c.outline) else null,
-        modifier = modifier.fillMaxWidth()
+        border = BorderStroke(1.dp, darkGlassRim),
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = if (c.isDark) 14.dp else 10.dp,
+                shape = RoundedCornerShape(28.dp),
+                ambientColor = Color(0xFF0A1624).copy(alpha = 0.30f),
+                spotColor = Color(0xFF0A1624).copy(alpha = 0.30f)
+            )
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(
+            modifier = Modifier
+                .clip(RoundedCornerShape(28.dp))
+                .background(darkGlassFill)
+                .background(darkGlassSheen)
+                .padding(20.dp)
+        ) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
@@ -756,21 +800,26 @@ fun SpotlightArchiveCard(
             Spacer(modifier = Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(
-                            Brush.sweepGradient(
+                            Brush.verticalGradient(
                                 listOf(
-                                    Color(0xFFF9A8D4),
-                                    Color(0xFF93C5FD),
-                                    Color(0xFF6EE7B7),
-                                    Color(0xFFFDE68A),
-                                    Color(0xFFF9A8D4)
+                                    Color.White.copy(alpha = 0.16f),
+                                    Color.White.copy(alpha = 0.06f)
                                 )
                             )
                         )
-                )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Insights,
+                        contentDescription = null,
+                        tint = SpectrumCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column {
                     Text(
@@ -804,7 +853,10 @@ fun SpotlightArchiveCard(
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable(onClick = action)
+                                .clickable {
+                                    haptics.tick()
+                                    action()
+                                }
                         ) {
                             Text(
                                 text = label,
@@ -815,6 +867,214 @@ fun SpotlightArchiveCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Smooth spring-driven glassmorphic pull-to-refresh capsule indicator designed to glide
+ * cleanly below the status bar when pulling down from the top greeting header.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QorePullToRefreshIndicator(
+    state: PullToRefreshState,
+    isRefreshing: Boolean,
+    statusLabel: String?,
+    modifier: Modifier = Modifier
+) {
+    val c = QoreTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val rawFraction = if (isRefreshing) 1f else state.distanceFraction.coerceIn(0f, 1.35f)
+    val clampedProgress = rawFraction.coerceIn(0f, 1f)
+
+    var thresholdHapticFired by remember { mutableStateOf(false) }
+    var wasRefreshing by remember { mutableStateOf(isRefreshing) }
+    LaunchedEffect(isRefreshing) {
+        if (wasRefreshing && !isRefreshing) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        wasRefreshing = isRefreshing
+    }
+    LaunchedEffect(rawFraction >= 1f, isRefreshing) {
+        if (!isRefreshing && rawFraction >= 1f && !thresholdHapticFired) {
+            thresholdHapticFired = true
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        } else if (rawFraction < 0.85f && !isRefreshing) {
+            thresholdHapticFired = false
+        }
+    }
+
+    val revealAlpha by animateFloatAsState(
+        targetValue = when {
+            isRefreshing -> 1f
+            rawFraction > 0.04f -> ((rawFraction - 0.04f) / 0.35f).coerceIn(0f, 1f)
+            else -> 0f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "ptr_alpha"
+    )
+
+    val pillScale by animateFloatAsState(
+        targetValue = when {
+            isRefreshing -> 1f
+            rawFraction > 0.04f -> (0.88f + 0.12f * clampedProgress)
+            else -> 0.84f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "ptr_scale"
+    )
+
+    val maxDropPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val hiddenOffsetPx = with(LocalDensity.current) { -18.dp.toPx() }
+    val targetOffsetY = when {
+        isRefreshing -> with(LocalDensity.current) { 12.dp.toPx() }
+        rawFraction > 0.02f -> hiddenOffsetPx + (maxDropPx - hiddenOffsetPx) * (rawFraction / 1.35f).coerceIn(0f, 1f)
+        else -> hiddenOffsetPx
+    }
+    val animatedOffsetY by animateFloatAsState(
+        targetValue = targetOffsetY,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "ptr_offset"
+    )
+
+    if (revealAlpha <= 0.01f && !isRefreshing) return
+
+    val infiniteTransition = rememberInfiniteTransition(label = "ptr_spin")
+    val spinAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 950, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ptr_spin_angle"
+    )
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ptr_pulse_alpha"
+    )
+
+    val isReady = !isRefreshing && rawFraction >= 1f
+    val borderColors = if (isRefreshing || isReady) {
+        listOf(AccentSteps, SpectrumEmerald, SpectrumCyan)
+    } else {
+        listOf(
+            AccentSteps.copy(alpha = 0.55f),
+            SpectrumEmerald.copy(alpha = 0.45f),
+            c.outline.copy(alpha = 0.5f)
+        )
+    }
+
+    val labelText = when {
+        isRefreshing -> statusLabel ?: "Syncing BLE & Health…"
+        isReady -> "Release to sync BLE & Health"
+        else -> "Pull to sync BLE & Health"
+    }
+
+    FrostedGlassSurface(
+        shape = RoundedCornerShape(999.dp),
+        borderWidth = 1.dp,
+        elevation = if (c.isDark) 18.dp else 14.dp,
+        elevated = true,
+        accentTint = if (isRefreshing || isReady) SpectrumEmerald else AccentSteps,
+        modifier = modifier
+            .graphicsLayer {
+                translationY = animatedOffsetY
+                alpha = revealAlpha
+                scaleX = pillScale
+                scaleY = pillScale
+            }
+            .testTag("pull_to_refresh_indicator")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(26.dp)
+            ) {
+                Canvas(modifier = Modifier.size(26.dp)) {
+                    val strokePx = 2.6.dp.toPx()
+                    val inset = strokePx / 2f
+                    val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                    drawArc(
+                        color = c.ghostTrack,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+                    val sweep = if (isRefreshing) 275f else (300f * clampedProgress).coerceAtLeast(18f)
+                    val rotation = if (isRefreshing) spinAngle else (-90f + clampedProgress * 120f)
+                    rotate(degrees = rotation) {
+                        drawArc(
+                            brush = Brush.sweepGradient(
+                                listOf(
+                                    AccentSteps,
+                                    SpectrumEmerald,
+                                    SpectrumCyan,
+                                    AccentEmerald,
+                                    AccentSteps
+                                )
+                            ),
+                            startAngle = 0f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (isRefreshing) Icons.Rounded.Sync else Icons.Rounded.BluetoothSearching,
+                    contentDescription = "BLE and Health Connect sync progress",
+                    tint = if (isRefreshing || isReady) {
+                        AccentEmerald.copy(alpha = if (isRefreshing) pulseAlpha else 1f)
+                    } else {
+                        AccentSteps
+                    },
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+
+            AnimatedContent(
+                targetState = labelText,
+                transitionSpec = {
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                },
+                label = "ptr_label_transition"
+            ) { text ->
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

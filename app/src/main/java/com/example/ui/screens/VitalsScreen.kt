@@ -48,6 +48,7 @@ import com.example.data.model.VitalSummary
 import com.example.data.model.VitalType
 import com.example.ui.VitalsTabState
 import com.example.ui.components.AuroraHeaderWash
+import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.HeartRate24hChartCard
 import com.example.ui.components.RangeControlHeader
 import com.example.ui.components.SpectrumBarChartCard
@@ -230,10 +231,10 @@ fun VitalsScreen(
             }
 
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(26.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -299,10 +300,11 @@ private fun VitalDetailCard(
     trendValues: List<Double>
 ) {
     val c = QoreTheme.colors
-    Surface(
-        color = c.card,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(26.dp),
-        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+        borderWidth = 1.dp,
+        elevation = 7.dp,
+        accentTint = accent,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {

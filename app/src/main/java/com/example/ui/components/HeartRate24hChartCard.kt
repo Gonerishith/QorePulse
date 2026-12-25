@@ -84,8 +84,6 @@ import com.example.ui.theme.AccentHrv
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
 import com.example.ui.theme.SpectrumAmber
-import com.example.ui.theme.SpectrumLavender
-import com.example.ui.theme.SpectrumRose
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -189,41 +187,16 @@ fun HeartRate24hChartCard(
     val padEndDp = 8.dp
     val padStartDp = 6.dp
 
-    Surface(
-        color = c.card,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(
-            width = 1.2.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    AccentHeart.copy(alpha = if (c.isDark) 0.52f else 0.34f),
-                    c.outline.copy(alpha = if (c.isDark) 0.42f else 0.35f),
-                    SpectrumRose.copy(alpha = if (c.isDark) 0.36f else 0.24f)
-                )
-            )
-        ),
+        borderWidth = 1.dp,
+        elevation = if (c.isDark) 12.dp else 8.dp,
+        accentTint = AccentHeart,
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = if (c.isDark) 12.dp else 8.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = AccentHeart.copy(alpha = if (c.isDark) 0.26f else 0.14f),
-                spotColor = SpectrumRose.copy(alpha = if (c.isDark) 0.30f else 0.18f)
-            )
             .testTag("hr_24h_chart_card")
     ) {
-        Box(
-            modifier = Modifier.background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        AccentHeart.copy(alpha = if (c.isDark) 0.16f else 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(120f, 36f),
-                    radius = 420f
-                )
-            )
-        ) {
+        Box {
             Column(modifier = Modifier.padding(18.dp)) {
                 // Header
                 Row(
@@ -627,8 +600,7 @@ fun HeartRate24hChartCard(
                                 colors = listOf(
                                     SpectrumAmber,
                                     AccentHeart,
-                                    SpectrumRose,
-                                    SpectrumLavender
+                                    AccentSteps
                                 ),
                                 startY = padTopPx,
                                 endY = bottomY
@@ -636,9 +608,9 @@ fun HeartRate24hChartCard(
 
                             val fillBrush = Brush.verticalGradient(
                                 colors = listOf(
-                                    AccentHeart.copy(alpha = if (c.isDark) 0.42f else 0.30f),
-                                    SpectrumRose.copy(alpha = if (c.isDark) 0.18f else 0.12f),
-                                    SpectrumAmber.copy(alpha = if (c.isDark) 0.05f else 0.03f),
+                                    AccentHeart.copy(alpha = if (c.isDark) 0.34f else 0.24f),
+                                    AccentHeart.copy(alpha = if (c.isDark) 0.12f else 0.08f),
+                                    AccentSteps.copy(alpha = if (c.isDark) 0.04f else 0.02f),
                                     Color.Transparent
                                 ),
                                 startY = padTopPx,
@@ -738,7 +710,7 @@ fun HeartRate24hChartCard(
                                     if (minPt != null && maxPt != null && maxPt != minPt) {
                                         val minOffset = Offset(xForHour(minPt.hourFraction), yForBpm(minPt.avgBpm))
                                         val maxOffset = Offset(xForHour(maxPt.hourFraction), yForBpm(maxPt.avgBpm))
-                                        drawCircle(color = SpectrumLavender, radius = 4.dp.toPx(), center = minOffset)
+                                        drawCircle(color = AccentSteps, radius = 4.dp.toPx(), center = minOffset)
                                         drawCircle(color = c.card, radius = 2.dp.toPx(), center = minOffset)
                                         drawCircle(color = SpectrumAmber, radius = 4.dp.toPx(), center = maxOffset)
                                         drawCircle(color = c.card, radius = 2.dp.toPx(), center = maxOffset)
@@ -873,7 +845,7 @@ fun HeartRate24hChartCard(
                     HrSummaryPill(
                         label = "MIN",
                         value = Formatters.formatInt(data.minBpm),
-                        accent = SpectrumLavender,
+                        accent = AccentSteps,
                         modifier = Modifier.weight(1f)
                     )
                     HrSummaryPill(

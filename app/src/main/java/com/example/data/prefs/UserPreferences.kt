@@ -13,6 +13,8 @@ import com.example.data.model.UnitSystem
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.LocalDate
+import java.time.Period
 
 private val Context.dataStore by preferencesDataStore(name = "qorepulse_prefs")
 
@@ -33,12 +35,25 @@ enum class FitnessFocus(val label: String, val subtitle: String) {
 data class UserProfile(
     val name: String = "",
     val age: Int = 25,
+    val dateOfBirthIso: String = "",
     val sex: BiologicalSex = BiologicalSex.UNSPECIFIED,
-    val heightCm: Double = 170.0,
-    val weightKg: Double = 70.0,
+    val heightCm: Double = 100.0,
+    val weightKg: Double = 50.0,
     val focus: FitnessFocus = FitnessFocus.GENERAL,
     val onboardingCompleted: Boolean = false
-)
+) {
+    companion object {
+        fun parseDateOfBirth(iso: String): LocalDate? =
+            iso.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                runCatching { LocalDate.parse(raw) }.getOrNull()
+            }
+
+        fun calculateAgeYears(dob: LocalDate, today: LocalDate = LocalDate.now()): Int {
+            if (dob.isAfter(today)) return 0
+            return Period.between(dob, today).years.coerceAtLeast(0)
+        }
+    }
+}
 
 data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -54,6 +69,13 @@ data class AppPreferences(
     val notifyGoalReached: Boolean = true,
     val notifyBackgroundSync: Boolean = true,
     val lastStepGoalNotifiedDateIso: String? = null,
+    val githubRepoSlug: String = "",
+    val autoCheckUpdates: Boolean = true,
+    val installedReleaseTag: String? = null,
+    val skippedReleaseTag: String? = null,
+    val pendingInstallTag: String? = null,
+    val pendingInstallStartedMillis: Long? = null,
+    val lastUpdateCheckMillis: Long? = null,
     val profile: UserProfile = UserProfile()
 )
 
@@ -73,9 +95,17 @@ class UserPreferencesRepository(private val context: Context) {
         val NOTIFY_GOAL_REACHED = booleanPreferencesKey("notify_goal_reached")
         val NOTIFY_BACKGROUND_SYNC = booleanPreferencesKey("notify_background_sync")
         val LAST_GOAL_NOTIFIED_DATE = stringPreferencesKey("last_goal_notified_date")
+        val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val INSTALLED_RELEASE_TAG = stringPreferencesKey("installed_release_tag")
+        val SKIPPED_RELEASE_TAG = stringPreferencesKey("skipped_release_tag")
+        val PENDING_INSTALL_TAG = stringPreferencesKey("pending_install_tag")
+        val PENDING_INSTALL_STARTED_MILLIS = longPreferencesKey("pending_install_started_millis")
+        val LAST_UPDATE_CHECK_MILLIS = longPreferencesKey("last_update_check_millis")
 
         val PROFILE_NAME = stringPreferencesKey("profile_name")
         val PROFILE_AGE = intPreferencesKey("profile_age")
+        val PROFILE_DOB = stringPreferencesKey("profile_dob")
         val PROFILE_SEX = stringPreferencesKey("profile_sex")
         val PROFILE_HEIGHT_CM = doublePreferencesKey("profile_height_cm")
         val PROFILE_WEIGHT_KG = doublePreferencesKey("profile_weight_kg")
@@ -84,14 +114,22 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     val preferences: Flow<AppPreferences> = context.dataStore.data.map { prefs: Preferences ->
+        val storedDobIso = prefs[Keys.PROFILE_DOB].orEmpty()
+        val parsedDob = UserProfile.parseDateOfBirth(storedDobIso)
+        val resolvedAge = if (parsedDob != null) {
+            UserProfile.calculateAgeYears(parsedDob).coerceIn(10, 110)
+        } else {
+            prefs[Keys.PROFILE_AGE] ?: 25
+        }
         val profile = UserProfile(
             name = prefs[Keys.PROFILE_NAME].orEmpty(),
-            age = prefs[Keys.PROFILE_AGE] ?: 25,
+            age = resolvedAge,
+            dateOfBirthIso = storedDobIso,
             sex = prefs[Keys.PROFILE_SEX]
                 ?.let { runCatching { BiologicalSex.valueOf(it) }.getOrNull() }
                 ?: BiologicalSex.UNSPECIFIED,
-            heightCm = prefs[Keys.PROFILE_HEIGHT_CM] ?: 170.0,
-            weightKg = prefs[Keys.PROFILE_WEIGHT_KG] ?: 70.0,
+            heightCm = prefs[Keys.PROFILE_HEIGHT_CM] ?: 100.0,
+            weightKg = prefs[Keys.PROFILE_WEIGHT_KG] ?: 50.0,
             focus = prefs[Keys.PROFILE_FOCUS]
                 ?.let { runCatching { FitnessFocus.valueOf(it) }.getOrNull() }
                 ?: FitnessFocus.GENERAL,
@@ -115,6 +153,13 @@ class UserPreferencesRepository(private val context: Context) {
             notifyGoalReached = prefs[Keys.NOTIFY_GOAL_REACHED] ?: true,
             notifyBackgroundSync = prefs[Keys.NOTIFY_BACKGROUND_SYNC] ?: true,
             lastStepGoalNotifiedDateIso = prefs[Keys.LAST_GOAL_NOTIFIED_DATE],
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty(),
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            installedReleaseTag = prefs[Keys.INSTALLED_RELEASE_TAG]?.takeIf { it.isNotBlank() },
+            skippedReleaseTag = prefs[Keys.SKIPPED_RELEASE_TAG]?.takeIf { it.isNotBlank() },
+            pendingInstallTag = prefs[Keys.PENDING_INSTALL_TAG]?.takeIf { it.isNotBlank() },
+            pendingInstallStartedMillis = prefs[Keys.PENDING_INSTALL_STARTED_MILLIS],
+            lastUpdateCheckMillis = prefs[Keys.LAST_UPDATE_CHECK_MILLIS],
             profile = profile
         )
     }
@@ -128,6 +173,11 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.PROFILE_NAME] = profile.name.trim()
             it[Keys.PROFILE_AGE] = profile.age.coerceIn(10, 110)
+            if (profile.dateOfBirthIso.isNotBlank()) {
+                it[Keys.PROFILE_DOB] = profile.dateOfBirthIso.trim()
+            } else {
+                it.remove(Keys.PROFILE_DOB)
+            }
             it[Keys.PROFILE_SEX] = profile.sex.name
             it[Keys.PROFILE_HEIGHT_CM] = profile.heightCm.coerceIn(80.0, 250.0)
             it[Keys.PROFILE_WEIGHT_KG] = profile.weightKg.coerceIn(25.0, 300.0)
@@ -192,5 +242,49 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setLastStepGoalNotifiedDateIso(dateIso: String) {
         context.dataStore.edit { it[Keys.LAST_GOAL_NOTIFIED_DATE] = dateIso }
+    }
+
+    suspend fun setGithubRepoSlug(slug: String) {
+        context.dataStore.edit {
+            val trimmed = slug.trim()
+            if (trimmed.isEmpty()) it.remove(Keys.GITHUB_REPO_SLUG)
+            else it[Keys.GITHUB_REPO_SLUG] = trimmed
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setSkippedReleaseTag(tag: String?) {
+        context.dataStore.edit {
+            if (tag.isNullOrBlank()) it.remove(Keys.SKIPPED_RELEASE_TAG)
+            else it[Keys.SKIPPED_RELEASE_TAG] = tag
+        }
+    }
+
+    suspend fun setPendingInstall(tag: String?, startedAtMillis: Long?) {
+        context.dataStore.edit {
+            if (tag.isNullOrBlank() || startedAtMillis == null) {
+                it.remove(Keys.PENDING_INSTALL_TAG)
+                it.remove(Keys.PENDING_INSTALL_STARTED_MILLIS)
+            } else {
+                it[Keys.PENDING_INSTALL_TAG] = tag
+                it[Keys.PENDING_INSTALL_STARTED_MILLIS] = startedAtMillis
+            }
+        }
+    }
+
+    suspend fun markInstalledRelease(tag: String) {
+        context.dataStore.edit {
+            it[Keys.INSTALLED_RELEASE_TAG] = tag
+            it.remove(Keys.PENDING_INSTALL_TAG)
+            it.remove(Keys.PENDING_INSTALL_STARTED_MILLIS)
+            it.remove(Keys.SKIPPED_RELEASE_TAG)
+        }
+    }
+
+    suspend fun setLastUpdateCheckMillis(millis: Long) {
+        context.dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MILLIS] = millis }
     }
 }

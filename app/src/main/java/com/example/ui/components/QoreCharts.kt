@@ -66,13 +66,13 @@ import com.example.data.model.SleepStageBlock
 import com.example.data.model.SleepStageType
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
+import com.example.ui.theme.AccentHeart
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
 import com.example.ui.theme.SpectrumAmber
 import com.example.ui.theme.SpectrumCyan
 import com.example.ui.theme.SpectrumEmerald
 import com.example.ui.theme.SpectrumLime
-import com.example.ui.theme.SpectrumRose
 import com.example.ui.theme.StageAwake
 import com.example.ui.theme.StageDeep
 import com.example.ui.theme.StageLight
@@ -95,6 +95,7 @@ fun ActivityMetricSwitcher(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     Surface(
         color = c.ghostTrack.copy(alpha = if (c.isDark) 0.65f else 0.75f),
         shape = RoundedCornerShape(999.dp),
@@ -143,7 +144,10 @@ fun ActivityMetricSwitcher(
                             selected = active
                         }
                         .testTag("activity_metric_${metric.name.lowercase()}")
-                        .clickable(role = Role.Tab) { onSelectMetric(metric) }
+                        .clickable(role = Role.Tab) {
+                            if (!active) haptics.tick()
+                            onSelectMetric(metric)
+                        }
                         .padding(horizontal = 6.dp)
                 ) {
                     Icon(
@@ -190,6 +194,7 @@ fun SpectrumBarChartCard(
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val recorded = points.mapNotNull { it.value }
     val hasData = recorded.isNotEmpty()
     val maxVal = recorded.maxOrNull()?.takeIf { it > 0.0 } ?: 1.0
@@ -197,10 +202,10 @@ fun SpectrumBarChartCard(
     val defaultSelectedIdx = points.indexOfLast { it.value != null }.coerceAtLeast(-1)
     var selectedIdx by remember(points) { mutableIntStateOf(defaultSelectedIdx) }
 
-    Surface(
-        color = c.card,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(26.dp),
-        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+        borderWidth = 1.dp,
+        elevation = 7.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
@@ -243,7 +248,7 @@ fun SpectrumBarChartCard(
                                     fontSize = 11.sp,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = if (positive) AccentEmerald else SpectrumRose,
+                                color = if (positive) AccentEmerald else AccentHeart,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
@@ -373,7 +378,12 @@ fun SpectrumBarChartCard(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable(enabled = valDouble != null) { selectedIdx = idx }
+                                    .clickable(enabled = valDouble != null) {
+                                        if (idx != selectedIdx) {
+                                            haptics.tick()
+                                            selectedIdx = idx
+                                        }
+                                    }
                             ) {
                                 Box(
                                     modifier = Modifier.height(26.dp),
@@ -413,11 +423,9 @@ fun SpectrumBarChartCard(
                                             Modifier.background(
                                                 Brush.verticalGradient(
                                                     listOf(
-                                                        SpectrumRose,
-                                                        SpectrumAmber,
-                                                        SpectrumLime,
-                                                        SpectrumEmerald,
-                                                        SpectrumCyan
+                                                        SpectrumCyan,
+                                                        AccentSteps,
+                                                        SpectrumEmerald
                                                     )
                                                 )
                                             )
@@ -478,10 +486,10 @@ fun SleepHypnogramCard(
     val c = QoreTheme.colors
     val totalMs = (endMillis - startMillis).coerceAtLeast(1L).toFloat()
 
-    Surface(
-        color = c.card,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+        borderWidth = 1.dp,
+        elevation = 6.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(18.dp)) {

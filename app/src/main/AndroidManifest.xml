@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Network permission for GitHub Releases update checks & APK download -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Direct in-app APK installation from GitHub Releases -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Bluetooth Low Energy (Standard GATT Scanner & Diagnostics) -->
     <uses-feature
         android:name="android.hardware.bluetooth_le"
@@ -149,6 +155,16 @@
                 <action android:name="com.example.widget.ACTION_SYNC_NOW" />
             </intent-filter>
         </receiver>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

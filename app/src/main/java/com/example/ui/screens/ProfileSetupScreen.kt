@@ -25,38 +25,49 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,15 +80,23 @@ import com.example.data.prefs.BiologicalSex
 import com.example.data.prefs.FitnessFocus
 import com.example.data.prefs.UserProfile
 import com.example.ui.components.AuroraHeaderWash
+import com.example.ui.components.BodyMetricWheelPicker
+import com.example.ui.components.FrostedGlassSurface
+import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentHeart
 import com.example.ui.theme.AccentSleep
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileSetupScreen(
     initialProfile: UserProfile,
@@ -87,61 +106,77 @@ fun ProfileSetupScreen(
     onCancel: (() -> Unit)? = null
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
+
+    val today = remember { LocalDate.now() }
+    val minDob = remember(today) { today.minusYears(110) }
+    val maxDob = remember(today) { today.minusYears(10) }
+    val dobFormatter = remember { DateTimeFormatter.ofPattern("MMMM d, yyyy", Locale.getDefault()) }
+
+    val heightMetricValues = remember { (100..230).toList() }
+    val weightMetricValues = remember { (25..220).toList() }
+    val heightImperialValues = remember { (39..90).toList() }
+    val weightImperialValues = remember { (55..485).toList() }
+    val plainIntFormatter = remember { { v: Int -> v.toString() } }
 
     var unitSystem by remember(initialUnitSystem) { mutableStateOf(initialUnitSystem) }
     var name by remember(initialProfile) { mutableStateOf(initialProfile.name) }
-    var ageText by remember(initialProfile) {
-        mutableStateOf(if (initialProfile.onboardingCompleted) initialProfile.age.toString() else "")
+    var selectedDob by remember(initialProfile) {
+        mutableStateOf(UserProfile.parseDateOfBirth(initialProfile.dateOfBirthIso))
     }
+    var showDobDialog by remember { mutableStateOf(false) }
     var sex by remember(initialProfile) { mutableStateOf(initialProfile.sex) }
     var focus by remember(initialProfile) { mutableStateOf(initialProfile.focus) }
-    var heightText by remember(initialProfile, initialUnitSystem) {
-        mutableStateOf(
-            if (initialProfile.onboardingCompleted) {
-                if (initialUnitSystem == UnitSystem.METRIC) {
-                    initialProfile.heightCm.roundToInt().toString()
-                } else {
-                    String.format(Locale.getDefault(), "%.1f", initialProfile.heightCm / 2.54)
-                }
-            } else ""
-        )
-    }
-    var weightText by remember(initialProfile, initialUnitSystem) {
-        mutableStateOf(
-            if (initialProfile.onboardingCompleted) {
-                if (initialUnitSystem == UnitSystem.METRIC) {
-                    String.format(Locale.getDefault(), "%.1f", initialProfile.weightKg).removeSuffix(".0")
-                } else {
-                    String.format(Locale.getDefault(), "%.1f", initialProfile.weightKg * 2.20462).removeSuffix(".0")
-                }
-            } else ""
-        )
-    }
-    var nameError by remember { mutableStateOf(false) }
-    var ageError by remember { mutableStateOf(false) }
-    var bodyError by remember { mutableStateOf(false) }
 
-    val parsedAge = ageText.trim().toIntOrNull()
-    val parsedHeightCm = heightText.trim().toDoubleOrNull()?.let {
-        if (unitSystem == UnitSystem.METRIC) it else it * 2.54
+    val defaultHeightCm = remember(initialProfile) {
+        if (initialProfile.onboardingCompleted) initialProfile.heightCm.roundToInt().coerceIn(100, 230) else 100
     }
-    val parsedWeightKg = weightText.trim().toDoubleOrNull()?.let {
-        if (unitSystem == UnitSystem.METRIC) it else it / 2.20462
+    val defaultWeightKg = remember(initialProfile) {
+        if (initialProfile.onboardingCompleted) initialProfile.weightKg.roundToInt().coerceIn(25, 220) else 50
+    }
+
+    // Separate metric/imperial state avoids rounding bounce when spinning the Imperial wheel
+    var heightMetricCm by remember(initialProfile) { mutableIntStateOf(defaultHeightCm) }
+    var weightMetricKg by remember(initialProfile) { mutableIntStateOf(defaultWeightKg) }
+    var heightImperialIn by remember(initialProfile) {
+        mutableIntStateOf((defaultHeightCm / 2.54).roundToInt().coerceIn(39, 90))
+    }
+    var weightImperialLb by remember(initialProfile) {
+        mutableIntStateOf((defaultWeightKg * 2.20462).roundToInt().coerceIn(55, 485))
+    }
+
+    var nameError by remember { mutableStateOf(false) }
+    var dobError by remember { mutableStateOf(false) }
+
+    val computedAge: Int? = selectedDob?.let { UserProfile.calculateAgeYears(it, today) }
+    val resolvedAge: Int? = when {
+        selectedDob != null -> computedAge
+        isEditingExisting -> initialProfile.age
+        else -> null
+    }
+    val currentHeightCm: Double = if (unitSystem == UnitSystem.METRIC) {
+        heightMetricCm.toDouble()
+    } else {
+        (heightImperialIn * 2.54).coerceIn(100.0, 230.0)
+    }
+    val currentWeightKg: Double = if (unitSystem == UnitSystem.METRIC) {
+        weightMetricKg.toDouble()
+    } else {
+        (weightImperialLb / 2.20462).coerceIn(25.0, 220.0)
     }
 
     val previewProfile = UserProfile(
         name = name.trim(),
-        age = (parsedAge ?: 25).coerceIn(10, 110),
+        age = (resolvedAge ?: 25).coerceIn(10, 110),
+        dateOfBirthIso = selectedDob?.toString().orEmpty(),
         sex = sex,
-        heightCm = (parsedHeightCm ?: 170.0).coerceIn(80.0, 250.0),
-        weightKg = (parsedWeightKg ?: 70.0).coerceIn(25.0, 300.0),
+        heightCm = currentHeightCm,
+        weightKg = currentWeightKg,
         focus = focus,
         onboardingCompleted = true
     )
     val previewMetrics = ProfileAnalyzer.calculate(previewProfile)
-    val hasValidPreview = parsedAge in 10..110 &&
-        (parsedHeightCm ?: 0.0) in 80.0..250.0 &&
-        (parsedWeightKg ?: 0.0) in 25.0..300.0
+    val hasValidPreview = resolvedAge != null && resolvedAge in 10..110
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = c.ink,
@@ -180,13 +215,16 @@ fun ProfileSetupScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isEditingExisting && onCancel != null) {
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, c.outline)
+                        borderWidth = 1.dp,
+                        elevation = 5.dp
                     ) {
                         IconButton(
-                            onClick = onCancel,
+                            onClick = {
+                                haptics.tick()
+                                onCancel()
+                            },
                             modifier = Modifier.testTag("profile_back_btn")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = c.ink)
@@ -228,10 +266,10 @@ fun ProfileSetupScreen(
             }
 
             // Basic Details Card
-            Surface(
-                color = c.card,
+            FrostedGlassSurface(
                 shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, c.outline.copy(alpha = 0.7f)),
+                borderWidth = 1.dp,
+                elevation = 7.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -263,24 +301,105 @@ fun ProfileSetupScreen(
                             .testTag("profile_name_input")
                     )
 
-                    OutlinedTextField(
-                        value = ageText,
-                        onValueChange = {
-                            ageText = it.filter(Char::isDigit).take(3)
-                            ageError = false
-                        },
-                        label = { Text("Age (years)") },
-                        placeholder = { Text("e.g. 24") },
-                        singleLine = true,
-                        isError = ageError,
-                        supportingText = if (ageError) ({ Text("Enter an age between 10 and 110") }) else null,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = textFieldColors,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_age_input")
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val dobLabel = selectedDob?.format(dobFormatter)
+                        Surface(
+                            color = c.card,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(
+                                width = if (dobError) 1.5.dp else 1.dp,
+                                color = if (dobError) AccentHeart else c.outline
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .testTag("profile_dob_input")
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = if (dobLabel != null) {
+                                        "Date of birth, $dobLabel, age $computedAge years. Tap to change."
+                                    } else {
+                                        "Date of birth not set. Tap to select your date of birth."
+                                    }
+                                }
+                                .clickable {
+                                    haptics.tick()
+                                    dobError = false
+                                    showDobDialog = true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(c.stepsBg)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CalendarToday,
+                                        contentDescription = null,
+                                        tint = AccentSteps,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Date of birth",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (dobError) AccentHeart else c.inkMuted
+                                    )
+                                    Text(
+                                        text = dobLabel ?: "Select your date of birth",
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontWeight = if (dobLabel != null) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (dobLabel != null) c.ink else c.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (computedAge != null) {
+                                    Surface(
+                                        color = c.emeraldBg,
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = "Age $computedAge",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = AccentEmerald,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (dobError) {
+                            Text(
+                                text = "Please select your date of birth (ages 10–110)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AccentHeart,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                        } else if (selectedDob == null && isEditingExisting) {
+                            Text(
+                                text = "Current age: ${initialProfile.age} · Tap above to add your date of birth",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                        }
+                    }
 
                     Text(
                         text = "Biological sex (used for BMR estimate)",
@@ -301,7 +420,10 @@ fun ProfileSetupScreen(
                                     .height(44.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .testTag("sex_${option.name.lowercase()}")
-                                    .clickable { sex = option }
+                                    .clickable {
+                                        if (!selected) haptics.tick()
+                                        sex = option
+                                    }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
@@ -318,10 +440,10 @@ fun ProfileSetupScreen(
             }
 
             // Body Measurements Card
-            Surface(
-                color = c.card,
+            FrostedGlassSurface(
                 shape = RoundedCornerShape(26.dp),
-                border = BorderStroke(1.dp, c.outline.copy(alpha = 0.7f)),
+                borderWidth = 1.dp,
+                elevation = 7.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -349,25 +471,18 @@ fun ProfileSetupScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(if (active) c.activePill else Color.Transparent)
                                             .clickable {
                                                 if (u != unitSystem) {
-                                                    val curH = heightText.toDoubleOrNull()
-                                                    val curW = weightText.toDoubleOrNull()
-                                                    if (curH != null) {
-                                                        heightText = if (u == UnitSystem.IMPERIAL) {
-                                                            String.format(Locale.getDefault(), "%.1f", curH / 2.54)
-                                                        } else {
-                                                            (curH * 2.54).roundToInt().toString()
-                                                        }
-                                                    }
-                                                    if (curW != null) {
-                                                        weightText = if (u == UnitSystem.IMPERIAL) {
-                                                            String.format(Locale.getDefault(), "%.1f", curW * 2.20462).removeSuffix(".0")
-                                                        } else {
-                                                            String.format(Locale.getDefault(), "%.1f", curW / 2.20462).removeSuffix(".0")
-                                                        }
+                                                    haptics.tick()
+                                                    if (u == UnitSystem.IMPERIAL) {
+                                                        heightImperialIn = (heightMetricCm / 2.54).roundToInt().coerceIn(39, 90)
+                                                        weightImperialLb = (weightMetricKg * 2.20462).roundToInt().coerceIn(55, 485)
+                                                    } else {
+                                                        heightMetricCm = (heightImperialIn * 2.54).roundToInt().coerceIn(100, 230)
+                                                        weightMetricKg = (weightImperialLb / 2.20462).roundToInt().coerceIn(25, 220)
                                                     }
                                                     unitSystem = u
                                                 }
@@ -387,50 +502,44 @@ fun ProfileSetupScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        OutlinedTextField(
-                            value = heightText,
-                            onValueChange = {
-                                heightText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5)
-                                bodyError = false
+                        val isMetric = unitSystem == UnitSystem.METRIC
+                        BodyMetricWheelPicker(
+                            title = "Height",
+                            unitLabel = if (isMetric) "cm" else "in",
+                            values = if (isMetric) heightMetricValues else heightImperialValues,
+                            selectedValue = if (isMetric) heightMetricCm else heightImperialIn,
+                            onValueChange = { value ->
+                                if (isMetric) heightMetricCm = value else heightImperialIn = value
                             },
-                            label = { Text(if (unitSystem == UnitSystem.METRIC) "Height (cm)" else "Height (in)") },
-                            placeholder = { Text(if (unitSystem == UnitSystem.METRIC) "172" else "68") },
-                            singleLine = true,
-                            isError = bodyError,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = textFieldColors,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("profile_height_input")
+                            accentColor = AccentSteps,
+                            valueFormatter = plainIntFormatter,
+                            testTag = "profile_height_wheel",
+                            modifier = Modifier.weight(1f)
                         )
-                        OutlinedTextField(
-                            value = weightText,
-                            onValueChange = {
-                                weightText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5)
-                                bodyError = false
+                        BodyMetricWheelPicker(
+                            title = "Weight",
+                            unitLabel = if (isMetric) "kg" else "lb",
+                            values = if (isMetric) weightMetricValues else weightImperialValues,
+                            selectedValue = if (isMetric) weightMetricKg else weightImperialLb,
+                            onValueChange = { value ->
+                                if (isMetric) weightMetricKg = value else weightImperialLb = value
                             },
-                            label = { Text(if (unitSystem == UnitSystem.METRIC) "Weight (kg)" else "Weight (lb)") },
-                            placeholder = { Text(if (unitSystem == UnitSystem.METRIC) "68" else "150") },
-                            singleLine = true,
-                            isError = bodyError,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = textFieldColors,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("profile_weight_input")
+                            accentColor = AccentEmerald,
+                            valueFormatter = plainIntFormatter,
+                            testTag = "profile_weight_wheel",
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    if (bodyError) {
-                        Text(
-                            text = "Please enter realistic height and weight values.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AccentHeart
-                        )
-                    }
+
+                    Text(
+                        text = "Scroll up or down to set your height & weight",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.inkMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -475,7 +584,10 @@ fun ProfileSetupScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(22.dp))
                                     .testTag("focus_${option.name.lowercase()}")
-                                    .clickable { focus = option }
+                                    .clickable {
+                                        if (!selected) haptics.tick()
+                                        focus = option
+                                    }
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Box(
@@ -516,19 +628,15 @@ fun ProfileSetupScreen(
 
             // Live Calculated Personal Baselines Preview (Formula Estimates)
             if (hasValidPreview) {
-                val auroraBrush = Brush.horizontalGradient(
-                    colors = if (c.isDark) listOf(Color(0xFF1F2233), Color(0xFF152936), Color(0xFF132F26))
-                    else listOf(Color(0xFFFDEEF3), Color(0xFFE9F2FF), Color(0xFFE0F8EE))
-                )
-                Surface(
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
+                    borderWidth = 1.dp,
+                    elevation = 7.dp,
+                    accentTint = AccentEmerald,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier
-                            .background(auroraBrush)
-                            .padding(16.dp),
+                        modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
@@ -558,24 +666,23 @@ fun ProfileSetupScreen(
             Button(
                 onClick = {
                     val cleanName = name.trim()
-                    val ageValid = parsedAge != null && parsedAge in 10..110
-                    val bodyValid = parsedHeightCm != null && parsedHeightCm in 80.0..250.0 &&
-                        parsedWeightKg != null && parsedWeightKg in 25.0..300.0
+                    val ageValid = resolvedAge != null && resolvedAge in 10..110
                     nameError = cleanName.isBlank()
-                    ageError = !ageValid
-                    bodyError = !bodyValid
+                    dobError = !ageValid
 
-                    if (!nameError && !ageError && !bodyError) {
+                    if (!nameError && !dobError) {
                         val saved = UserProfile(
                             name = cleanName,
-                            age = parsedAge!!,
+                            age = resolvedAge!!,
+                            dateOfBirthIso = selectedDob?.toString().orEmpty(),
                             sex = sex,
-                            heightCm = parsedHeightCm!!,
-                            weightKg = parsedWeightKg!!,
+                            heightCm = currentHeightCm,
+                            weightKg = currentWeightKg,
                             focus = focus,
                             onboardingCompleted = true
                         )
                         val derived = ProfileAnalyzer.calculate(saved)
+                        haptics.confirm()
                         onSave(saved, unitSystem, derived.recommendedSteps, derived.recommendedSleepMinutes)
                     }
                 },
@@ -606,6 +713,68 @@ fun ProfileSetupScreen(
                 style = MaterialTheme.typography.labelSmall,
                 color = c.inkMuted,
                 modifier = Modifier.padding(bottom = 12.dp)
+            )
+        }
+    }
+
+    if (showDobDialog) {
+        val initialDobDate = selectedDob ?: if (isEditingExisting) {
+            today.minusYears(initialProfile.age.toLong()).coerceIn(minDob, maxDob)
+        } else {
+            today.minusYears(20).coerceIn(minDob, maxDob)
+        }
+        val minMillis = remember(minDob) {
+            minDob.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val maxMillis = remember(maxDob) {
+            maxDob.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialDobDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            yearRange = minDob.year..maxDob.year,
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis in minMillis..maxMillis
+
+                override fun isSelectableYear(year: Int): Boolean =
+                    year in minDob.year..maxDob.year
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDobDialog = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            val picked = Instant.ofEpochMilli(millis)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                            selectedDob = picked
+                            dobError = false
+                            haptics.tick()
+                        }
+                        showDobDialog = false
+                    },
+                    modifier = Modifier.testTag("dob_confirm_button")
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDobDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                title = {
+                    Text(
+                        text = "Date of birth",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(start = 24.dp, top = 16.dp)
+                    )
+                }
             )
         }
     }

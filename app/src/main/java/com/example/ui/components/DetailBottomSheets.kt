@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
@@ -33,6 +32,7 @@ import androidx.compose.material.icons.rounded.Pool
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SelfImprovement
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WbTwilight
@@ -77,8 +77,6 @@ import com.example.ui.theme.AccentSleep
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
 import com.example.ui.theme.SpectrumAmber
-import com.example.ui.theme.SpectrumLavender
-import com.example.ui.theme.SpectrumRose
 import com.example.ui.theme.StageAwake
 import com.example.ui.theme.StageDeep
 import com.example.ui.theme.StageLight
@@ -318,13 +316,13 @@ fun WorkoutDetailSheet(
                                 drawPath(
                                     path = fillPath,
                                     brush = Brush.verticalGradient(
-                                        listOf(AccentHeart.copy(alpha = 0.34f), SpectrumRose.copy(alpha = 0.12f), Color.Transparent)
+                                        listOf(AccentHeart.copy(alpha = 0.28f), AccentHeart.copy(alpha = 0.08f), Color.Transparent)
                                     )
                                 )
                                 drawPath(
                                     path = linePath,
                                     brush = Brush.verticalGradient(
-                                        listOf(SpectrumAmber, AccentHeart, SpectrumLavender)
+                                        listOf(SpectrumAmber, AccentHeart, AccentSteps)
                                     ),
                                     style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                                 )
@@ -589,7 +587,7 @@ fun SleepSessionDetailSheet(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 SheetMetricBox(
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Rounded.Waves,
                     accent = StageRem,
                     bg = c.spo2Bg,
                     label = "REM",

@@ -23,10 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Waves
 import androidx.compose.material.icons.rounded.WbTwilight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -162,7 +162,7 @@ fun SleepBreakdownChartCard(
             StageDisplaySpec(
                 type = SleepStageType.REM,
                 label = "REM",
-                icon = Icons.Rounded.AutoAwesome,
+                icon = Icons.Rounded.Waves,
                 color = StageRem,
                 iconBg = c.spo2Bg,
                 minutes = breakdown.remMinutes,
@@ -180,41 +180,16 @@ fun SleepBreakdownChartCard(
         )
     }
 
-    Surface(
-        color = c.card,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(
-            width = 1.2.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    StageDeep.copy(alpha = if (c.isDark) 0.50f else 0.30f),
-                    c.outline.copy(alpha = if (c.isDark) 0.40f else 0.35f),
-                    StageRem.copy(alpha = if (c.isDark) 0.40f else 0.25f)
-                )
-            )
-        ),
+        borderWidth = 1.dp,
+        elevation = if (c.isDark) 12.dp else 8.dp,
+        accentTint = StageRem,
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = if (c.isDark) 12.dp else 8.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = StageDeep.copy(alpha = if (c.isDark) 0.24f else 0.12f),
-                spotColor = StageRem.copy(alpha = if (c.isDark) 0.22f else 0.12f)
-            )
             .testTag("sleep_breakdown_card")
     ) {
-        Box(
-            modifier = Modifier.background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        StageDeep.copy(alpha = if (c.isDark) 0.18f else 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(100f, 32f),
-                    radius = 400f
-                )
-            )
-        ) {
+        Box {
             Column(modifier = Modifier.padding(18.dp)) {
                 // Header
                 Row(

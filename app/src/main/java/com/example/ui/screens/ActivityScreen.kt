@@ -56,10 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.db.DailyActivityEntity
 import com.example.data.db.WorkoutSessionEntity
-import com.example.data.model.DateRangeBounds
 import com.example.data.model.Formatters
 import com.example.data.model.ProfileMetrics
-import com.example.data.model.RangeMode
 import com.example.data.model.ReadinessDashboardState
 import com.example.data.model.UnitSystem
 import com.example.data.model.VitalFocusSection
@@ -68,19 +66,22 @@ import com.example.ui.components.ActivityChartMetric
 import com.example.ui.components.ActivityMetricSwitcher
 import com.example.ui.components.ActivityReadinessDashboard
 import com.example.ui.components.AuroraHeaderWash
+import com.example.ui.components.FrostedGlassSurface
+import com.example.ui.components.CurvedDateStrip
 import com.example.ui.components.DailyActivityDetailSheet
 import com.example.ui.components.MetricPillCard
-import com.example.ui.components.RangeControlHeader
 import com.example.ui.components.SegmentedSpectrumRing
 import com.example.ui.components.SpectrumBarChartCard
 import com.example.ui.components.TrainingLoadDetailSheet
 import com.example.ui.components.workoutIconFor
+import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.AccentHeart
 import com.example.ui.theme.AccentSteps
 import com.example.ui.theme.QoreTheme
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.util.Locale
 
 @Composable
@@ -88,13 +89,10 @@ fun ActivityScreen(
     state: ActivityTabState,
     readinessState: ReadinessDashboardState,
     profileMetrics: ProfileMetrics,
-    rangeMode: RangeMode,
-    bounds: DateRangeBounds,
+    selectedDay: LocalDate,
     stepGoal: Int,
     unitSystem: UnitSystem,
-    onSelectMode: (RangeMode) -> Unit,
-    onShiftPeriod: (Boolean) -> Unit,
-    onOpenCustomPicker: () -> Unit,
+    onSelectDay: (LocalDate) -> Unit,
     onAdjustGoal: (Int) -> Unit,
     onWorkoutClick: (WorkoutSessionEntity) -> Unit,
     onOpenDevices: () -> Unit,
@@ -103,19 +101,17 @@ fun ActivityScreen(
     onNavigateToVitalSection: (VitalFocusSection) -> Unit
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var selectedMetric by remember { mutableStateOf(ActivityChartMetric.STEPS) }
     var selectedDailyRow by remember { mutableStateOf<DailyActivityEntity?>(null) }
     var showTrainingLoadSheet by remember { mutableStateOf(false) }
 
-    val chartItemIndex = 4
-    val workoutsHeaderIndex = if (state.rows.isEmpty()) 8 else 7
+    val chartItemIndex = 3
+    val workoutsHeaderIndex = if (state.rows.isEmpty()) 7 else 6
 
-    val targetTotal = when (rangeMode) {
-        RangeMode.DAY -> stepGoal.toLong()
-        else -> (stepGoal * state.totals.recordedDays.coerceAtLeast(1)).toLong()
-    }
+    val targetTotal = stepGoal.toLong()
     val progress = state.totals.steps?.let { (it.toFloat() / targetTotal.coerceAtLeast(1L)).coerceIn(0f, 1f) }
     val stepDelta = Formatters.computePercentDelta(
         state.totals.steps?.toDouble(),
@@ -142,22 +138,15 @@ fun ActivityScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
+            contentPadding = PaddingValues(top = 0.dp, bottom = 112.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column {
-                    Text(
-                        text = "Activity",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = c.ink
-                    )
-                    Text(
-                        text = "${bounds.formatLabel()} · ${state.totals.recordedDays} active day(s) recorded",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.inkMuted
-                    )
-                }
+                CurvedDateStrip(
+                    selectedDate = selectedDay,
+                    onSelectDate = onSelectDay,
+                    accentColor = AccentSteps
+                )
             }
 
             // Reference Readiness Gauge + 2x4 Bento Grid
@@ -165,6 +154,7 @@ fun ActivityScreen(
                 ActivityReadinessDashboard(
                     state = readinessState,
                     unitSystem = unitSystem,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                     onClickSleep = onNavigateToSleep,
                     onClickBasics = onEditProfile,
                     onClickStress = { onNavigateToVitalSection(VitalFocusSection.STRESS) },
@@ -179,23 +169,15 @@ fun ActivityScreen(
                 )
             }
 
-            item {
-                RangeControlHeader(
-                    rangeMode = rangeMode,
-                    bounds = bounds,
-                    onSelectMode = onSelectMode,
-                    onShiftPeriod = onShiftPeriod,
-                    onOpenCustomPicker = onOpenCustomPicker
-                )
-            }
-
             // Centered hero spectrum ring (Reference Screenshot 2 aesthetic)
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(28.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
-                    modifier = Modifier.fillMaxWidth()
+                    borderWidth = 1.dp,
+                    elevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -286,7 +268,10 @@ fun ActivityScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 IconButton(
-                                    onClick = { onAdjustGoal(-500) },
+                                    onClick = {
+                                        haptics.tick()
+                                        onAdjustGoal(-500)
+                                    },
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(c.card)
@@ -307,7 +292,10 @@ fun ActivityScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onAdjustGoal(500) },
+                                    onClick = {
+                                        haptics.tick()
+                                        onAdjustGoal(500)
+                                    },
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(c.activePill)
@@ -366,6 +354,7 @@ fun ActivityScreen(
                     points = points,
                     valueFormatter = formatter,
                     emptyHint = emptyHint,
+                    modifier = Modifier.padding(horizontal = 16.dp),
                     headerSlot = {
                         ActivityMetricSwitcher(
                             selectedMetric = selectedMetric,
@@ -377,12 +366,13 @@ fun ActivityScreen(
 
             // Compact Analytics Insights Strip
             item {
-                Surface(
-                    color = c.card,
+                FrostedGlassSurface(
                     shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
+                    borderWidth = 1.dp,
+                    elevation = 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
                         .testTag("activity_insights_strip")
                 ) {
                     Row(
@@ -430,7 +420,9 @@ fun ActivityScreen(
 
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     MetricPillCard(
@@ -455,12 +447,13 @@ fun ActivityScreen(
             // Honest empty-state guidance when no daily summaries are archived yet
             if (state.rows.isEmpty()) {
                 item {
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.65f)),
+                        borderWidth = 1.dp,
+                        elevation = 6.dp,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .testTag("activity_empty_guidance")
                     ) {
                         Column(
@@ -478,7 +471,10 @@ fun ActivityScreen(
                                 color = c.inkMuted
                             )
                             OutlinedButton(
-                                onClick = onOpenDevices,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenDevices()
+                                },
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -498,16 +494,18 @@ fun ActivityScreen(
                     text = "Active workouts (${state.workouts.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = c.ink,
-                    modifier = Modifier.padding(top = 4.dp)
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
                 )
             }
             if (state.workouts.isEmpty()) {
                 item {
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
+                        borderWidth = 1.dp,
+                        elevation = 5.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -530,14 +528,17 @@ fun ActivityScreen(
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(
-                                    text = "No workouts synced in this range. Grant Workouts access in Devices to inspect pace, HR curve, and zones.",
+                                    text = "No workouts synced on this day. Grant Workouts access in Devices to inspect pace, HR curve, and zones.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.inkMuted
                                 )
                             }
                             if (state.rows.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = onOpenDevices,
+                                    onClick = {
+                                        haptics.tick()
+                                        onOpenDevices()
+                                    },
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -555,7 +556,8 @@ fun ActivityScreen(
                     WorkoutRowCard(
                         workout = workout,
                         unitSystem = unitSystem,
-                        onClick = { onWorkoutClick(workout) }
+                        onClick = { onWorkoutClick(workout) },
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             }
@@ -566,19 +568,23 @@ fun ActivityScreen(
                         text = "Daily breakdown",
                         style = MaterialTheme.typography.titleMedium,
                         color = c.ink,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp)
                     )
                 }
                 items(state.rows, key = { "${it.dateIso}_${it.sourcePackage}" }) { row ->
-                    Surface(
-                        color = c.card,
+                    FrostedGlassSurface(
                         shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
+                        borderWidth = 1.dp,
+                        elevation = 5.dp,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .testTag("daily_row_${row.dateIso}")
-                            .clickable { selectedDailyRow = row }
+                            .clickable {
+                                haptics.tick()
+                                selectedDailyRow = row
+                            }
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                             Row(
@@ -696,18 +702,23 @@ private fun StripMetricCell(
 private fun WorkoutRowCard(
     workout: WorkoutSessionEntity,
     unitSystem: UnitSystem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
-    Surface(
-        color = c.card,
+    val haptics = rememberQoreHaptics()
+    FrostedGlassSurface(
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, c.outline.copy(alpha = 0.6f)),
-        modifier = Modifier
+        borderWidth = 1.dp,
+        elevation = 5.dp,
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .testTag("workout_card_${workout.sessionId}")
-            .clickable(onClick = onClick)
+            .clickable {
+                haptics.tick()
+                onClick()
+            }
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(

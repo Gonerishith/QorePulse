@@ -12,6 +12,7 @@ import com.example.data.repository.ExportRepository
 import com.example.data.repository.HealthRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -712,4 +713,259 @@ class QorePulseUnitTest {
             assertEquals("Rest well", Formatters.greetingForHour(hr))
         }
     }
+
+    @Test
+    fun githubUpdater_normalizesReposAndEvaluatesNewerReleases() {
+        val helper = com.example.data.update.GithubUpdateHelper
+        assertEquals("rishi/QorePulse", helper.normalizeRepoSlug("rishi/QorePulse"))
+        assertEquals("rishi/QorePulse", helper.normalizeRepoSlug("https://github.com/rishi/QorePulse"))
+        assertEquals("rishi/QorePulse", helper.normalizeRepoSlug("https://github.com/rishi/QorePulse/releases/latest"))
+        assertEquals("rishi/QorePulse", helper.normalizeRepoSlug("github.com/rishi/QorePulse.git"))
+        assertNull(helper.normalizeRepoSlug("https://github.com/onlyowner"))
+        assertNull(helper.normalizeRepoSlug("invalid repo with spaces/test"))
+
+        assertEquals(14, helper.extractBuildNumber("debug-apk-build-14-1", "Debug APK Build #14"))
+        assertEquals(7, helper.extractBuildNumber("v1.2.0", "Debug APK Build #7"))
+        assertNull(helper.extractBuildNumber("v1.2.0", "Manual Release"))
+
+        val installedAt = 1_766_600_000_000L
+        val olderOrSame = com.example.data.update.GithubReleaseInfo(
+            tagName = "debug-apk-build-4-1",
+            title = "Debug APK Build #4",
+            body = "",
+            publishedAtMillis = installedAt - 30_000L,
+            htmlUrl = "",
+            apkAssetName = "QorePulse-debug-build-4.apk",
+            apkDownloadUrl = "https://example.com/4.apk",
+            apkSizeBytes = 12_000_000L,
+            buildNumber = 4
+        )
+        val newerRelease = olderOrSame.copy(
+            tagName = "debug-apk-build-5-1",
+            title = "Debug APK Build #5",
+            publishedAtMillis = installedAt + 120_000L,
+            apkAssetName = "QorePulse-debug-build-5.apk",
+            buildNumber = 5
+        )
+
+        // Newer publish time triggers update when no installedTag is saved yet
+        assertFalse(helper.isUpdateAvailable(olderOrSame, installedAt, null, null, ignoreSkipped = false))
+        assertTrue(helper.isUpdateAvailable(newerRelease, installedAt, null, null, ignoreSkipped = false))
+
+        // Respects skipped tag during automatic launch check, but shows on manual check
+        assertFalse(helper.isUpdateAvailable(newerRelease, installedAt, null, "debug-apk-build-5-1", ignoreSkipped = false))
+        assertTrue(helper.isUpdateAvailable(newerRelease, installedAt, null, "debug-apk-build-5-1", ignoreSkipped = true))
+
+        // Compares build numbers when installedTag is tracked
+        assertFalse(helper.isUpdateAvailable(olderOrSame, installedAt, "debug-apk-build-4-1", null, ignoreSkipped = true))
+        assertTrue(helper.isUpdateAvailable(newerRelease, installedAt + 999_999L, "debug-apk-build-4-1", null, ignoreSkipped = false))
+    }
+
+    @Test
+    fun curvedDateStripMath_buildsWindowAndArcGeometry() {
+        val anchor = LocalDate.of(2026, 12, 24)
+        val window = com.example.ui.components.CurvedDateStripMath.buildDateWindow(
+            maxDate = anchor,
+            daysBack = 14
+        )
+        assertEquals(15, window.size)
+        assertEquals(LocalDate.of(2026, 12, 10), window.first())
+        assertEquals(anchor, window.last())
+
+        val center = com.example.ui.components.CurvedDateStripMath.visualsForSlotOffset(0f)
+        val oneAway = com.example.ui.components.CurvedDateStripMath.visualsForSlotOffset(1f)
+        val twoAway = com.example.ui.components.CurvedDateStripMath.visualsForSlotOffset(-2f)
+
+        // Symmetrical pronounced concave arc: center dips lowest (32.dp) and outer corners rise sharply
+        assertEquals(32f, center.dropDp, 0.01f)
+        assertTrue(center.dropDp - oneAway.dropDp >= 10f)
+        assertTrue(oneAway.dropDp - twoAway.dropDp >= 10f)
+        assertTrue(twoAway.dropDp <= 5f)
+        assertEquals(1f, center.alpha, 0.001f)
+        assertEquals(1f, center.focusProgress, 0.001f)
+        assertTrue(center.alpha > oneAway.alpha && oneAway.alpha > twoAway.alpha)
+        assertTrue(center.scale > oneAway.scale && oneAway.scale > twoAway.scale)
+
+        // Calendar jumps far into an earlier year still yield a bounded window containing the date
+        val oldDate = LocalDate.of(2023, 6, 15)
+        val oldWindow = com.example.ui.components.CurvedDateStripMath.buildWindowContaining(
+            selectedDate = oldDate,
+            today = anchor,
+            daysBack = 180
+        )
+        assertTrue(oldWindow.contains(oldDate))
+        assertTrue(oldWindow.size <= 125)
+
+        val todaySub = com.example.ui.components.CurvedDateStripMath.formatReadableDaySubtitle(anchor, anchor)
+        val yesterdaySub = com.example.ui.components.CurvedDateStripMath.formatReadableDaySubtitle(anchor.minusDays(1), anchor)
+        val earlierSub = com.example.ui.components.CurvedDateStripMath.formatReadableDaySubtitle(anchor.minusDays(3), anchor)
+        assertTrue(todaySub.startsWith("Today ·"))
+        assertTrue(yesterdaySub.startsWith("Yesterday ·"))
+        assertFalse(earlierSub.startsWith("Today") || earlierSub.startsWith("Yesterday"))
+    }
+
+    @Test
+    fun readinessRingMath_hitsCorrectSegmentsAcrossWrapAround() {
+        val segs = listOf(
+            -82f to 49f,  // 0: Readiness
+            -12f to 27f,  // 1: Training Load
+            35f to 47f,   // 2: Heart Rate
+            102f to 45f,  // 3: Stress
+            168f to 0.5f, // 4: SpO2 & Breathing
+            188f to 30f,  // 5: HRV
+            238f to 0.5f, // 6: Basics & Steps
+            258f to 0.5f  // 7: Sleep
+        )
+        val math = com.example.ui.components.ReadinessRingMath
+        assertEquals(0, math.findClosestSegmentIndex(-60f, segs))
+        assertEquals(1, math.findClosestSegmentIndex(0f, segs))
+        assertEquals(2, math.findClosestSegmentIndex(60f, segs))
+        assertEquals(3, math.findClosestSegmentIndex(125f, segs))
+        assertEquals(4, math.findClosestSegmentIndex(168f, segs))
+        assertEquals(5, math.findClosestSegmentIndex(-155f, segs)) // 205 deg equivalent
+        assertEquals(6, math.findClosestSegmentIndex(-122f, segs)) // 238 deg equivalent
+        assertEquals(7, math.findClosestSegmentIndex(-102f, segs)) // 258 deg (Sleep)
+        // Seam between Sleep (258 deg = -102 deg) and Readiness (-82 deg) resolves accurately
+        assertEquals(7, math.findClosestSegmentIndex(-96f, segs))
+        assertEquals(0, math.findClosestSegmentIndex(-88f, segs))
+        assertEquals(-1, math.findClosestSegmentIndex(0f, emptyList()))
+    }
+
+    @Test
+    fun sleepTrendMath_computesAveragesPreservesNullsAndSplitsRuns() {
+        val endDate = LocalDate.of(2026, 12, 24)
+        fun session(daysAgo: Long, totalMin: Int, deepMin: Int?) = com.example.data.model.SleepSummary(
+            sessionId = "s_$daysAgo",
+            dateIso = endDate.minusDays(daysAgo).toString(),
+            startEpochMillis = 0L,
+            endEpochMillis = totalMin * 60_000L,
+            totalMinutes = totalMin,
+            deepMinutes = deepMin,
+            lightMinutes = null,
+            remMinutes = null,
+            awakeMinutes = null,
+            sourcePackage = "com.pebble.plus",
+            stages = emptyList()
+        )
+
+        // Day 0 = 6 days ago, Day 6 = endDate. Missing Day 2 and Day 3 (null gap).
+        val sessions = listOf(
+            session(6, 420, 80),  // idx 0
+            session(5, 480, 100), // idx 1
+            session(2, 450, null), // idx 4 (duration only, deep missing!)
+            session(1, 510, 90),  // idx 5
+            session(0, 390, 60)   // idx 6
+        )
+        val pts = com.example.ui.components.SleepTrendMath.buildWeeklyPoints(endDate, sessions)
+        assertEquals(7, pts.size)
+        assertEquals(endDate.minusDays(6), pts.first().date)
+        assertEquals(endDate, pts.last().date)
+        assertNull(pts[2].totalMinutes)
+        assertNull(pts[3].totalMinutes)
+        assertEquals(450, pts[4].totalMinutes)
+        assertNull(pts[4].deepMinutes)
+
+        val summary = com.example.ui.components.SleepTrendMath.summarize(pts, sleepGoalMinutes = 480)
+        assertEquals(5, summary.recordedTotalDays)
+        assertEquals(4, summary.recordedDeepDays)
+        assertEquals((420 + 480 + 450 + 510 + 390) / 5.0, summary.avgTotalMinutes!!, 0.01)
+        assertEquals((80 + 100 + 90 + 60) / 4.0, summary.avgDeepMinutes!!, 0.01)
+        assertTrue(summary.yAxisMaxMinutes >= 600)
+        assertEquals(0, summary.yAxisMaxMinutes % 120)
+
+        val runs = com.example.ui.components.SleepTrendMath.contiguousNonNullRuns(pts)
+        assertEquals(listOf(listOf(0, 1), listOf(4, 5, 6)), runs)
+
+        // Y-axis coordinate maps 0 -> baseline and max -> top
+        assertEquals(200f, com.example.ui.components.SleepTrendMath.yCoordinate(0.0, 20f, 180f, 600), 0.01f)
+        assertEquals(20f, com.example.ui.components.SleepTrendMath.yCoordinate(600.0, 20f, 180f, 600), 0.01f)
+
+        // Empty list preserves null averages without fabricating zeros
+        val emptySummary = com.example.ui.components.SleepTrendMath.summarize(
+            com.example.ui.components.SleepTrendMath.buildWeeklyPoints(endDate, emptyList())
+        )
+        assertNull(emptySummary.avgTotalMinutes)
+        assertNull(emptySummary.avgDeepMinutes)
+        assertEquals(0, emptySummary.recordedTotalDays)
+        assertEquals(0, emptySummary.recordedDeepDays)
+    }
+
+    @Test
+    fun bleTelemetryParser_decodesHeartRateBatteryPlxTempRscAndHelpers() {
+        val parser = com.example.data.ble.BleTelemetryParser
+
+        // 8-bit HR with sensor contact supported & detected
+        val hr8 = parser.parseHeartRateMeasurement(byteArrayOf(0x06, 72))
+        assertNotNull(hr8)
+        assertEquals(72, hr8!!.bpm)
+        assertTrue(hr8.sensorContactSupported)
+        assertEquals(true, hr8.sensorContactDetected)
+        assertNull(hr8.energyExpendedKj)
+        assertTrue(hr8.rrIntervalsMs.isEmpty())
+
+        // 16-bit HR + contact not detected + Energy Expended + RR-intervals (1024 -> 1000ms, 768 -> 750ms)
+        val hr16 = parser.parseHeartRateMeasurement(
+            byteArrayOf(
+                0x1D,
+                0x04, 0x01,             // bpm = 260
+                0x96.toByte(), 0x00,    // energy = 150 kJ
+                0x00, 0x04,             // rr1 = 1024 -> 1000 ms
+                0x00, 0x03              // rr2 = 768 -> 750 ms
+            )
+        )
+        assertNotNull(hr16)
+        assertEquals(260, hr16!!.bpm)
+        assertTrue(hr16.sensorContactSupported)
+        assertEquals(false, hr16.sensorContactDetected)
+        assertEquals(150, hr16.energyExpendedKj)
+        assertEquals(listOf(1000, 750), hr16.rrIntervalsMs)
+        assertNull(parser.parseHeartRateMeasurement(byteArrayOf(0x01, 0x48)))
+
+        // Battery level
+        assertNull(parser.parseBatteryLevel(byteArrayOf()))
+        assertEquals(85, parser.parseBatteryLevel(byteArrayOf(0x55)))
+        assertEquals(100, parser.parseBatteryLevel(byteArrayOf(0xFF.toByte())))
+
+        // PLX SpO2 (98.5%) + Pulse (64 bpm) using IEEE-11073 SFLOAT
+        val plx = parser.parsePlxMeasurement(
+            byteArrayOf(0x00, 0xD9.toByte(), 0xF3.toByte(), 0x40, 0x00),
+            isContinuous = true
+        )
+        assertNotNull(plx)
+        assertEquals(98.5, plx!!.spo2Percent, 0.01)
+        assertEquals(64.0, plx.pulseRateBpm!!, 0.01)
+        assertNull(parser.decodeSfloat(0xFF.toByte(), 0x07)) // NaN
+
+        // Health Thermometer Celsius & Fahrenheit conversion using IEEE-11073 FLOAT
+        val tempC = parser.parseTemperatureMeasurement(
+            byteArrayOf(0x00, 0x70, 0x01, 0x00, 0xFF.toByte())
+        )
+        assertEquals(36.8, tempC!!, 0.01)
+        val tempF = parser.parseTemperatureMeasurement(
+            byteArrayOf(0x01, 0xDA.toByte(), 0x03, 0x00, 0xFF.toByte())
+        )
+        assertEquals(37.0, tempF!!, 0.01)
+
+        // Running Speed & Cadence (3.5 m/s, 172 spm)
+        val rsc = parser.parseRscMeasurement(
+            byteArrayOf(0x00, 0x80.toByte(), 0x03, 0xAC.toByte())
+        )
+        assertNotNull(rsc)
+        assertEquals(3.5, rsc!!.speedMetersPerSec, 0.01)
+        assertEquals(172, rsc.cadenceSpm)
+
+        // MAC normalization, RSSI labels, hex formatting, Pebble name heuristics
+        assertEquals("AA:BB:CC:DD:EE:FF", parser.normalizeMacAddress("aa-bb-cc-dd-ee-ff "))
+        assertNull(parser.normalizeMacAddress("not-a-mac"))
+        assertEquals("Excellent", parser.signalQualityLabel(-50))
+        assertEquals("Good", parser.signalQualityLabel(-65))
+        assertEquals("Fair", parser.signalQualityLabel(-78))
+        assertEquals("Weak", parser.signalQualityLabel(-92))
+        assertEquals("06 48", parser.formatHexBytes(byteArrayOf(0x06, 0x48)))
+
+        assertTrue(com.example.data.ble.BleDeviceRepository.isLikelyPebbleName("Pebble Qore 2"))
+        assertTrue(com.example.data.ble.BleDeviceRepository.isLikelyPebbleName("PFB21-A1B2"))
+        assertFalse(com.example.data.ble.BleDeviceRepository.isLikelyPebbleName("Living Room TV"))
+    }
 }
+

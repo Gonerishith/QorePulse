@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,17 +26,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.Air
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FitnessCenter
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.AccessibilityNew
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +80,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Formatters
@@ -77,23 +90,33 @@ import com.example.data.model.UnitSystem
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.AccentEmerald
 import com.example.ui.theme.QoreTheme
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
-private val BentoSleepBlue = Color(0xFF38BDF8)
-private val BentoBasicsViolet = Color(0xFF818CF8)
-private val BentoStressPurple = Color(0xFFC084FC)
-private val BentoLoadOrange = Color(0xFFFB923C)
-private val BentoHrvRose = Color(0xFFF43F5E)
-private val BentoHrPink = Color(0xFFF472B6)
-private val BentoVitalsSky = Color(0xFF38BDF8)
-private val BentoEnergyAmber = Color(0xFFF59E0B)
-private val GaugePoorRed = Color(0xFFEF442A)
-private val GaugeModAmber = Color(0xFFF59E0B)
-private val GaugeGoodLime = Color(0xFF12C482)
+private val BentoSleepBlue = Color(0xFF2563EB)
+private val BentoBasicsViolet = Color(0xFF475569)
+private val BentoStressPurple = Color(0xFF0D9488)
+private val BentoLoadOrange = Color(0xFFD97706)
+private val BentoHrvRose = Color(0xFF0891B2)
+private val BentoHrPink = Color(0xFFD93848)
+private val BentoVitalsSky = Color(0xFF0284C7)
+private val BentoEnergyAmber = Color(0xFFE59528)
+private val GaugePoorRed = Color(0xFFDC4535)
+private val GaugeModAmber = Color(0xFFE59528)
+private val GaugeGoodLime = Color(0xFF10B981)
 
 @Composable
 fun ActivityReadinessDashboard(
@@ -116,7 +139,16 @@ fun ActivityReadinessDashboard(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // ── Segmented Readiness Gauge Card ────────────────────────────────────
-        ReadinessGaugeHeroCard(state = state)
+        ReadinessGaugeHeroCard(
+            state = state,
+            onClickSleep = onClickSleep,
+            onClickBasics = onClickBasics,
+            onClickStress = onClickStress,
+            onClickTrainingLoad = onClickTrainingLoad,
+            onClickHrv = onClickHrv,
+            onClickHeartRate = onClickHeartRate,
+            onClickVitals = onClickVitals
+        )
 
         // ── 2x4 Reference Bento Metric Grid ──────────────────────────────────
         // Row 1: Sleep + Basics
@@ -247,7 +279,7 @@ fun ActivityReadinessDashboard(
                 primaryUnit = if (state.vitalsOutOfRangeCount == 0) "all ok" else null,
                 secondaryValue = null,
                 secondaryUnit = null,
-                icon = Icons.Rounded.AutoAwesome,
+                icon = Icons.Rounded.HealthAndSafety,
                 accentColor = BentoVitalsSky,
                 sparklineValues = emptyList(),
                 isVitalsMatrixStyle = true,
@@ -275,33 +307,182 @@ fun ActivityReadinessDashboard(
     }
 }
 
-@Composable
-private fun ReadinessGaugeHeroCard(state: ReadinessDashboardState) {
-    val c = QoreTheme.colors
-    val pct = state.readinessPercent
-    val activeAccent = when {
-        pct == null -> c.inkMuted
-        pct >= 62 -> GaugeGoodLime
-        pct >= 40 -> GaugeModAmber
-        else -> GaugePoorRed
+private val RingPastelYellow = Color(0xFFEEC968)
+private val RingPastelGreen = Color(0xFF6FB392)
+private val RingPastelPink = Color(0xFFDF9B8C)
+private val RingPastelBlue = Color(0xFF88B4DC)
+private val RingIconInk = Color(0xFF131B26)
+
+internal data class ReadinessRingSegmentSpec(
+    val startAngle: Float,
+    val sweepAngle: Float,
+    val color: Color,
+    val icon: ImageVector,
+    val label: String,
+    val tag: String,
+    val onClick: () -> Unit
+)
+
+object ReadinessRingMath {
+
+    /**
+     * Computes shortest angular distance in degrees from [touchDeg] to the arc interval
+     * [[startDeg], [startDeg] + [sweepDeg]], handling wrap-around across the -90°/270° seam.
+     * Returns 0f when [touchDeg] falls directly inside the arc span.
+     */
+    fun angularDistanceToArc(touchDeg: Float, startDeg: Float, sweepDeg: Float): Float {
+        val mid = startDeg + sweepDeg / 2f
+        var diff = (touchDeg - mid) % 360f
+        if (diff > 180f) diff -= 360f
+        if (diff < -180f) diff += 360f
+        val halfSpan = (sweepDeg.coerceAtLeast(0f)) / 2f
+        return (abs(diff) - halfSpan).coerceAtLeast(0f)
     }
+
+    /**
+     * Finds the index of the ring segment closest to [touchDeg], given a list of (startDeg, sweepDeg)
+     * pairs. Returns -1 when [segments] is empty or [touchDeg] is outside [maxAngularSlackDeg].
+     */
+    fun findClosestSegmentIndex(
+        touchDeg: Float,
+        segments: List<Pair<Float, Float>>,
+        maxAngularSlackDeg: Float = 24f
+    ): Int {
+        if (segments.isEmpty()) return -1
+        var bestIdx = -1
+        var bestDist = Float.MAX_VALUE
+        segments.forEachIndexed { idx, (start, sweep) ->
+            val d = angularDistanceToArc(touchDeg, start, sweep)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = idx
+            }
+        }
+        return if (bestDist <= maxAngularSlackDeg) bestIdx else -1
+    }
+}
+
+@Composable
+private fun ReadinessGaugeHeroCard(
+    state: ReadinessDashboardState,
+    onClickSleep: () -> Unit,
+    onClickBasics: () -> Unit,
+    onClickStress: () -> Unit,
+    onClickTrainingLoad: () -> Unit,
+    onClickHrv: () -> Unit,
+    onClickHeartRate: () -> Unit,
+    onClickVitals: () -> Unit
+) {
+    val c = QoreTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val pct = state.readinessPercent
 
     var revealed by remember(pct) { mutableStateOf(false) }
     LaunchedEffect(pct) { revealed = true }
-    val targetFraction = (pct ?: 0) / 100f
-    val animFrac by animateFloatAsState(
-        targetValue = if (revealed) targetFraction else 0f,
+    val animReveal by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
         animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
-        label = "readiness_gauge_frac"
+        label = "readiness_ring_reveal"
     )
+    var showScoreInfoDialog by remember { mutableStateOf(false) }
+    var pressedSegmentIdx by remember { mutableStateOf<Int?>(null) }
 
     val cardBg = if (c.isDark) Color(0xFF0E1015) else c.card
     val cardBorder = if (c.isDark) Color(0xFF232836) else c.outline.copy(alpha = 0.7f)
 
-    Surface(
-        color = cardBg,
+    val segments = remember(
+        onClickSleep,
+        onClickBasics,
+        onClickStress,
+        onClickTrainingLoad,
+        onClickHrv,
+        onClickHeartRate,
+        onClickVitals
+    ) {
+        listOf(
+            ReadinessRingSegmentSpec(
+                startAngle = -82f,
+                sweepAngle = 49f,
+                color = RingPastelYellow,
+                icon = Icons.Outlined.VerifiedUser,
+                label = "Readiness",
+                tag = "readiness",
+                onClick = { showScoreInfoDialog = true }
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = -12f,
+                sweepAngle = 27f,
+                color = RingPastelGreen,
+                icon = Icons.Outlined.FitnessCenter,
+                label = "Training Load",
+                tag = "training_load",
+                onClick = onClickTrainingLoad
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = 35f,
+                sweepAngle = 47f,
+                color = RingPastelPink,
+                icon = Icons.Outlined.FavoriteBorder,
+                label = "Heart Rate",
+                tag = "heart_rate",
+                onClick = onClickHeartRate
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = 102f,
+                sweepAngle = 45f,
+                color = RingPastelBlue,
+                icon = Icons.Outlined.Psychology,
+                label = "Stress",
+                tag = "stress",
+                onClick = onClickStress
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = 168f,
+                sweepAngle = 0.5f,
+                color = RingPastelGreen,
+                icon = Icons.Outlined.Air,
+                label = "SpO₂ & Breathing",
+                tag = "vitals",
+                onClick = onClickVitals
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = 188f,
+                sweepAngle = 30f,
+                color = RingPastelYellow,
+                icon = Icons.Outlined.MonitorHeart,
+                label = "HRV",
+                tag = "hrv",
+                onClick = onClickHrv
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = 238f,
+                sweepAngle = 0.5f,
+                color = RingPastelBlue,
+                icon = Icons.Outlined.AccessibilityNew,
+                label = "Basics & Steps",
+                tag = "basics",
+                onClick = onClickBasics
+            ),
+            ReadinessRingSegmentSpec(
+                startAngle = 258f,
+                sweepAngle = 0.5f,
+                color = RingPastelPink,
+                icon = Icons.Outlined.DarkMode,
+                label = "Sleep",
+                tag = "sleep",
+                onClick = onClickSleep
+            )
+        )
+    }
+
+    val segmentAngles = remember(segments) {
+        segments.map { it.startAngle to it.sweepAngle }
+    }
+
+    FrostedGlassSurface(
         shape = RoundedCornerShape(28.dp),
-        border = BorderStroke(1.dp, cardBorder),
+        borderWidth = 1.dp,
+        elevation = if (c.isDark) 12.dp else 8.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("readiness_gauge_card")
@@ -312,90 +493,131 @@ private fun ReadinessGaugeHeroCard(state: ReadinessDashboardState) {
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            activeAccent.copy(alpha = if (c.isDark) 0.16f else 0.08f),
+                            c.ambientFrostC.copy(alpha = if (c.isDark) 0.24f else 0.30f),
                             Color.Transparent
                         ),
                         center = Offset(380f, 240f),
-                        radius = 420f
+                        radius = 440f
                     )
                 )
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val ringSize = 236.dp
+                val strokeDp = 24.dp
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(190.dp),
+                        .size(ringSize)
+                        .testTag("readiness_ring_interactive")
+                        .semantics {
+                            customActions = segments.map { seg ->
+                                CustomAccessibilityAction(label = "Open ${seg.label}") {
+                                    seg.onClick()
+                                    true
+                                }
+                            }
+                        }
+                        .pointerInput(segmentAngles, segments) {
+                            detectTapGestures(
+                                onPress = { offset ->
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val dx = offset.x - center.x
+                                    val dy = offset.y - center.y
+                                    val dist = sqrt(dx * dx + dy * dy)
+                                    val strokePx = strokeDp.toPx()
+                                    val ringRadiusPx = size.width / 2f - strokePx / 2f - 6.dp.toPx()
+                                    val hitIdx = if (dist in (ringRadiusPx - 30.dp.toPx())..(ringRadiusPx + 28.dp.toPx())) {
+                                        val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                                        ReadinessRingMath.findClosestSegmentIndex(deg, segmentAngles)
+                                    } else {
+                                        -1
+                                    }
+                                    if (hitIdx >= 0) {
+                                        pressedSegmentIdx = hitIdx
+                                        tryAwaitRelease()
+                                        pressedSegmentIdx = null
+                                    }
+                                },
+                                onTap = { offset ->
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val dx = offset.x - center.x
+                                    val dy = offset.y - center.y
+                                    val dist = sqrt(dx * dx + dy * dy)
+                                    val strokePx = strokeDp.toPx()
+                                    val ringRadiusPx = size.width / 2f - strokePx / 2f - 6.dp.toPx()
+                                    if (dist in (ringRadiusPx - 30.dp.toPx())..(ringRadiusPx + 28.dp.toPx())) {
+                                        val deg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                                        val hitIdx = ReadinessRingMath.findClosestSegmentIndex(deg, segmentAngles)
+                                        if (hitIdx >= 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            segments[hitIdx].onClick()
+                                        }
+                                    }
+                                }
+                            )
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(modifier = Modifier.size(230.dp)) {
-                        val strokePx = 19.dp.toPx()
-                        val pad = strokePx / 2f + 8.dp.toPx()
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = strokeDp.toPx()
+                        val pad = strokePx / 2f + 6.dp.toPx()
                         val arcSize = Size(size.width - pad * 2f, size.height - pad * 2f)
-                        val topLeft = Offset(pad, pad + 18.dp.toPx())
+                        val topLeft = Offset(pad, pad)
+                        val baseAlpha = if (c.isDark) 0.90f else 1f
 
-                        // 5 segmented capsule arcs spanning 200° (-190° to +10°)
-                        val segmentCount = 5
-                        val totalSpan = 200f
-                        val gapDeg = 9f
-                        val segSpan = (totalSpan - gapDeg * (segmentCount - 1)) / segmentCount
-                        val startBase = -190f
-
-                        val activeSegIdx = if (pct == null) {
-                            -1
-                        } else {
-                            ((animFrac * segmentCount).toInt()).coerceIn(0, segmentCount - 1)
-                        }
-
-                        for (i in 0 until segmentCount) {
-                            val segStart = startBase + i * (segSpan + gapDeg)
-                            val isActiveSeg = pct != null && i <= activeSegIdx
-                            val segColor = when {
-                                pct == null -> c.ghostTrack
-                                i == activeSegIdx -> activeAccent.copy(alpha = 0.42f)
-                                isActiveSeg -> activeAccent.copy(alpha = 0.28f)
-                                else -> c.ghostTrack.copy(alpha = if (c.isDark) 0.85f else 0.9f)
+                        segments.forEachIndexed { idx, seg ->
+                            val isPressed = pressedSegmentIdx == idx
+                            val segStroke = if (isPressed) strokePx + 5.dp.toPx() else strokePx
+                            val segAlpha = if (isPressed) 1f else if (pressedSegmentIdx != null) baseAlpha * 0.6f else baseAlpha
+                            val sweep = if (seg.sweepAngle <= 1f) {
+                                seg.sweepAngle
+                            } else {
+                                (seg.sweepAngle * animReveal).coerceAtLeast(0.5f)
                             }
                             drawArc(
-                                color = segColor,
-                                startAngle = segStart,
-                                sweepAngle = segSpan,
+                                color = seg.color.copy(alpha = segAlpha),
+                                startAngle = seg.startAngle,
+                                sweepAngle = sweep,
                                 useCenter = false,
                                 topLeft = topLeft,
                                 size = arcSize,
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                            )
-                        }
-
-                        // Glowing indicator dot positioned along the arc
-                        if (pct != null) {
-                            val dotAngleDeg = startBase + (animFrac.coerceIn(0.02f, 0.98f) * totalSpan)
-                            val rad = dotAngleDeg * (PI / 180.0)
-                            val radius = arcSize.width / 2f
-                            val cx = topLeft.x + radius + (radius * cos(rad)).toFloat()
-                            val cy = topLeft.y + radius + (radius * sin(rad)).toFloat()
-
-                            drawCircle(
-                                color = activeAccent.copy(alpha = 0.35f),
-                                radius = 12.dp.toPx(),
-                                center = Offset(cx, cy)
-                            )
-                            drawCircle(
-                                color = activeAccent,
-                                radius = 6.5.dp.toPx(),
-                                center = Offset(cx, cy)
+                                style = Stroke(width = segStroke, cap = StrokeCap.Round)
                             )
                         }
                     }
 
-                    // Center percentage + label + status indicator row
+                    // Crisp dark outlined icons anchored inside each colored segment/dot
+                    segments.forEach { seg ->
+                        val rad = seg.startAngle * (PI / 180.0)
+                        Icon(
+                            imageVector = seg.icon,
+                            contentDescription = "Open ${seg.label}",
+                            tint = RingIconInk,
+                            modifier = Modifier
+                                .offset {
+                                    val radiusPx = (ringSize / 2f - strokeDp / 2f - 6.dp).toPx()
+                                    IntOffset(
+                                        x = (radiusPx * cos(rad)).roundToInt(),
+                                        y = (radiusPx * sin(rad)).roundToInt()
+                                    )
+                                }
+                                .size(14.dp)
+                                .testTag("readiness_ring_seg_${seg.tag}")
+                        )
+                    }
+
+                    // Center Readiness Score + Label + Info icon
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(top = 42.dp)
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { showScoreInfoDialog = true }
+                            .padding(horizontal = 24.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = buildAnnotatedString {
@@ -412,26 +634,44 @@ private fun ReadinessGaugeHeroCard(state: ReadinessDashboardState) {
                                         SpanStyle(
                                             color = c.inkMuted,
                                             fontWeight = FontWeight.Medium,
-                                            fontSize = 24.sp
+                                            fontSize = 22.sp
                                         )
                                     ) {
                                         append("%")
                                     }
                                 }
                             },
-                            fontSize = 46.sp,
+                            fontSize = 48.sp,
                             letterSpacing = (-1.5).sp,
                             modifier = Modifier.testTag("readiness_percent_text")
                         )
-                        Text(
-                            text = state.readinessLabel,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.inkMuted
-                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            Text(
+                                text = pressedSegmentIdx?.let { segments[it].label } ?: state.readinessLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (pressedSegmentIdx != null) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (pressedSegmentIdx != null) c.ink else c.inkMuted
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Readiness score details",
+                                tint = c.inkMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+
                         if (state.flags.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 state.flags.forEach { flag ->
@@ -444,7 +684,7 @@ private fun ReadinessGaugeHeroCard(state: ReadinessDashboardState) {
                                         imageVector = icon,
                                         contentDescription = flag.label,
                                         tint = tint,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
@@ -452,7 +692,7 @@ private fun ReadinessGaugeHeroCard(state: ReadinessDashboardState) {
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -475,6 +715,23 @@ private fun ReadinessGaugeHeroCard(state: ReadinessDashboardState) {
             }
         }
     }
+
+    if (showScoreInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showScoreInfoDialog = false },
+            title = { Text("Readiness ring") },
+            text = {
+                Text(
+                    "Your readiness score combines recent sleep duration & recovery, resting heart rate, HRV, SpO₂, skin/body temperature, stress balance, and 7-day training load synced from your Pebble Qore 2."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showScoreInfoDialog = false }) {
+                    Text("Got it")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -495,18 +752,23 @@ private fun BentoMetricCard(
     vitalsAlertCount: Int = 0
 ) {
     val c = QoreTheme.colors
+    val haptics = rememberQoreHaptics()
     val cardBg = if (c.isDark) Color(0xFF131720) else c.card
     val borderCol = if (c.isDark) Color(0xFF232938) else c.outline.copy(alpha = 0.65f)
 
-    Surface(
-        color = cardBg,
+    FrostedGlassSurface(
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, borderCol),
+        borderWidth = 1.dp,
+        elevation = 5.dp,
+        accentTint = accentColor,
         modifier = modifier
             .height(132.dp)
             .clip(RoundedCornerShape(22.dp))
             .testTag(testTag)
-            .clickable(onClick = onClick)
+            .clickable {
+                haptics.tick()
+                onClick()
+            }
     ) {
         Column(
             modifier = Modifier
