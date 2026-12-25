@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import android.os.Build
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +39,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,6 +61,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.QoreTheme
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -86,6 +90,14 @@ data class CurvedDateItemVisuals(
     val scale: Float,
     val focusProgress: Float
 )
+
+private data class CurvedDateScrollSnapshot(
+    val centeredIndex: Int?,
+    val isScrolling: Boolean
+)
+
+private const val DAY_DETENT_COOLDOWN_MS = 28L
+private const val DAY_SETTLE_GAP_MS = 18L
 
 object CurvedDateStripMath {
 
@@ -176,6 +188,7 @@ fun CurvedDateStrip(
     daysBack: Int = 180
 ) {
     val c = QoreTheme.colors
+    val view = LocalView.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -202,26 +215,69 @@ fun CurvedDateStrip(
     val latestSelectedDate by rememberUpdatedState(selectedDate)
     val latestDates by rememberUpdatedState(dates)
 
+    var lastTickTimeMs by remember { mutableLongStateOf(0L) }
+    var lastTickedIndex by remember { mutableIntStateOf(selectedIndex) }
+    var lastSettledIndex by remember { mutableIntStateOf(selectedIndex) }
+    var suppressScrollTicks by remember { mutableStateOf(false) }
+
+    val triggerDayTick: () -> Unit = remember(view, haptic) {
+        {
+            val handled = view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (!handled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
+    }
+
     val dayNameFormatter = remember { DateTimeFormatter.ofPattern("EEE", Locale.getDefault()) }
     val fullDateDescFormatter = remember { DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", Locale.getDefault()) }
 
-    // Update selectedDate once user finishes dragging/flinging
+    // Fire crisp 1-by-1 detent ticks as each day crosses center during drags/flings,
+    // and always commit the final settled date when scrolling stops.
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
-            .distinctUntilChanged()
-            .filter { !it }
-            .collect {
-                val layoutInfo = listState.layoutInfo
-                val visible = layoutInfo.visibleItemsInfo
-                if (visible.isEmpty()) return@collect
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val visible = layoutInfo.visibleItemsInfo
+            val centeredIdx = if (visible.isEmpty()) {
+                null
+            } else {
                 val viewportCenterPx = (layoutInfo.viewportStartOffset + layoutInfo.viewportEndOffset) / 2f
-                val closest = visible.minByOrNull { item ->
+                visible.minByOrNull { item ->
                     abs((item.offset + item.size / 2f) - viewportCenterPx)
-                } ?: return@collect
-                val settledDate = latestDates.getOrNull(closest.index) ?: return@collect
-                if (settledDate != latestSelectedDate) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelectDate(settledDate)
+                }?.index
+            }
+            CurvedDateScrollSnapshot(
+                centeredIndex = centeredIdx,
+                isScrolling = listState.isScrollInProgress
+            )
+        }
+            .distinctUntilChanged()
+            .collect { snapshot ->
+                val idx = snapshot.centeredIndex ?: return@collect
+                val dateAtCenter = latestDates.getOrNull(idx) ?: return@collect
+                val now = SystemClock.uptimeMillis()
+
+                if (snapshot.isScrolling) {
+                    if (idx != lastTickedIndex) {
+                        lastTickedIndex = idx
+                        if (!suppressScrollTicks && now - lastTickTimeMs >= DAY_DETENT_COOLDOWN_MS) {
+                            lastTickTimeMs = now
+                            triggerDayTick()
+                        }
+                    }
+                } else {
+                    if (dateAtCenter != latestSelectedDate) {
+                        onSelectDate(dateAtCenter)
+                    }
+                    if (idx != lastSettledIndex) {
+                        if (!suppressScrollTicks && idx != lastTickedIndex && now - lastTickTimeMs >= DAY_SETTLE_GAP_MS) {
+                            lastTickTimeMs = now
+                            triggerDayTick()
+                        }
+                        lastTickedIndex = idx
+                        lastSettledIndex = idx
+                    }
+                    suppressScrollTicks = false
                 }
             }
     }
@@ -236,7 +292,14 @@ fun CurvedDateStrip(
                 abs((item.offset + item.size / 2f) - viewportCenterPx)
             }?.index
             if (centeredIdx != targetIdx) {
-                listState.animateScrollToItem(targetIdx)
+                suppressScrollTicks = true
+                lastTickedIndex = targetIdx
+                lastSettledIndex = targetIdx
+                try {
+                    listState.animateScrollToItem(targetIdx)
+                } finally {
+                    suppressScrollTicks = false
+                }
             }
         }
     }
@@ -453,10 +516,18 @@ fun CurvedDateStrip(
                                     role = Role.Tab
                                 ) {
                                     if (date != selectedDate) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        lastTickTimeMs = SystemClock.uptimeMillis()
+                                        triggerDayTick()
+                                        suppressScrollTicks = true
+                                        lastTickedIndex = index
+                                        lastSettledIndex = index
                                         onSelectDate(date)
                                         scope.launch {
-                                            listState.animateScrollToItem(index)
+                                            try {
+                                                listState.animateScrollToItem(index)
+                                            } finally {
+                                                suppressScrollTicks = false
+                                            }
                                         }
                                     } else {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -559,7 +630,7 @@ fun CurvedDateStrip(
                         indication = null,
                         role = Role.Button
                     ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        triggerDayTick()
                         showCalendarDialog = true
                     }
             )

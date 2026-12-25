@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -83,10 +84,20 @@ object FrostedGlass {
         colors = listOf(
             c.glassSheen,
             Color.Transparent,
-            c.glassSheen.copy(alpha = c.glassSheen.alpha * 0.25f)
+            c.glassSheen.copy(alpha = c.glassSheen.alpha * 0.30f)
         ),
         start = Offset(0f, 0f),
-        end = Offset(620f, 420f)
+        end = Offset(640f, 440f)
+    )
+
+    @Composable
+    fun topSpecularBrush(c: QoreColors = QoreTheme.colors): Brush = Brush.verticalGradient(
+        colorStops = arrayOf(
+            0f to Color.White.copy(alpha = if (c.isDark) 0.10f else 0.42f),
+            0.14f to Color.White.copy(alpha = if (c.isDark) 0.03f else 0.10f),
+            0.35f to Color.Transparent,
+            1f to Color.Transparent
+        )
     )
 }
 
@@ -127,6 +138,7 @@ fun FrostedGlassSurface(
                 .clip(shape)
                 .background(FrostedGlass.fillBrush(c = c, elevated = elevated))
                 .background(FrostedGlass.sheenBrush(c = c))
+                .background(FrostedGlass.topSpecularBrush(c = c))
         ) {
             content()
         }
@@ -145,6 +157,7 @@ fun Modifier.frostedGlassFill(
     return this
         .background(FrostedGlass.fillBrush(c = c, elevated = elevated))
         .background(FrostedGlass.sheenBrush(c = c))
+        .background(FrostedGlass.topSpecularBrush(c = c))
 }
 
 /**
@@ -158,7 +171,10 @@ fun FrostedAmbientBackdrop(
 ) {
     val c = QoreTheme.colors
     val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(54.dp)
+        Modifier.blur(
+            radius = 72.dp,
+            edgeTreatment = BlurredEdgeTreatment.Unbounded
+        )
     } else {
         Modifier
     }
@@ -180,43 +196,61 @@ fun FrostedAmbientBackdrop(
             // Soft cool slate-blue upper left frost cloud
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        c.ambientFrostA.copy(alpha = if (c.isDark) 0.65f else 0.78f),
-                        Color.Transparent
+                    colorStops = arrayOf(
+                        0f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.72f else 0.85f),
+                        0.55f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.30f else 0.36f),
+                        1f to Color.Transparent
                     ),
-                    center = Offset(w * 0.16f, h * 0.14f),
-                    radius = w * 0.58f
+                    center = Offset(w * 0.14f, h * 0.14f),
+                    radius = w * 0.62f
                 ),
-                radius = w * 0.58f,
-                center = Offset(w * 0.16f, h * 0.14f)
+                radius = w * 0.62f,
+                center = Offset(w * 0.14f, h * 0.14f)
             )
 
             // Crisp glacial mist cloud upper right
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        c.ambientFrostB.copy(alpha = if (c.isDark) 0.55f else 0.70f),
-                        Color.Transparent
+                    colorStops = arrayOf(
+                        0f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.62f else 0.78f),
+                        0.55f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.25f else 0.32f),
+                        1f to Color.Transparent
                     ),
-                    center = Offset(w * 0.86f, h * 0.22f),
-                    radius = w * 0.52f
+                    center = Offset(w * 0.88f, h * 0.24f),
+                    radius = w * 0.56f
                 ),
-                radius = w * 0.52f,
-                center = Offset(w * 0.86f, h * 0.22f)
+                radius = w * 0.56f,
+                center = Offset(w * 0.88f, h * 0.24f)
             )
 
-            // Very subtle mineral teal depth mid-center so glass surfaces catch cool light
+            // Subtle mineral teal depth mid-center so glass surfaces refract cool light
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        c.ambientFrostC.copy(alpha = if (c.isDark) 0.34f else 0.42f),
-                        Color.Transparent
+                    colorStops = arrayOf(
+                        0f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.42f else 0.50f),
+                        0.55f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.16f else 0.20f),
+                        1f to Color.Transparent
                     ),
-                    center = Offset(w * 0.50f, h * 0.52f),
-                    radius = w * 0.46f
+                    center = Offset(w * 0.48f, h * 0.54f),
+                    radius = w * 0.54f
                 ),
-                radius = w * 0.46f,
-                center = Offset(w * 0.50f, h * 0.52f)
+                radius = w * 0.54f,
+                center = Offset(w * 0.48f, h * 0.54f)
+            )
+
+            // Soft feathered lower-right mist so deeper scroll cards still float on frosted light
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.36f else 0.45f),
+                        0.60f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.12f else 0.15f),
+                        1f to Color.Transparent
+                    ),
+                    center = Offset(w * 0.78f, h * 0.78f),
+                    radius = w * 0.48f
+                ),
+                radius = w * 0.48f,
+                center = Offset(w * 0.78f, h * 0.78f)
             )
         }
     }

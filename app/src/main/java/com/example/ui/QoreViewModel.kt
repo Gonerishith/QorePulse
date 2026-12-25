@@ -72,6 +72,7 @@ data class HomeUiState(
     val todayActivity: ActivityTotals = ActivityTotals(),
     val latestSleep: SleepSummary? = null,
     val latestRestingHr: Double? = null,
+    val isRestingHrFromSleep: Boolean = false,
     val latestHrv: Double? = null,
     val latestSpO2: Double? = null,
     val latestTempCelsius: Double? = null,
@@ -279,7 +280,12 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             val todayTotals = HealthRepository.aggregateActivityTotals(todayRows)
             val latestSleep = sleeps.firstOrNull()
             val vitalMap = HealthRepository.summarizeVitals(vitals)
-            val rhr = vitalMap[VitalType.RESTING_HR]?.latestValue
+            val explicitRhr = vitalMap[VitalType.RESTING_HR]?.latestValue
+            val sleepFallbackRhr = if (explicitRhr == null) {
+                HealthRepository.computeSleepRestingHrFallback(vitals, latestSleep)
+            } else null
+            val rhr = explicitRhr ?: sleepFallbackRhr
+            val isRhrFromSleep = explicitRhr == null && sleepFallbackRhr != null
             val hrv = vitalMap[VitalType.HRV_RMSSD]?.latestValue
             val spo2 = vitalMap[VitalType.SPO2]?.latestValue
             val skinDelta = vitalMap[VitalType.SKIN_TEMP_DELTA]?.latestValue
@@ -309,6 +315,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 todayActivity = todayTotals,
                 latestSleep = latestSleep,
                 latestRestingHr = rhr,
+                isRestingHrFromSleep = isRhrFromSleep,
                 latestHrv = hrv,
                 latestSpO2 = spo2,
                 latestTempCelsius = tempVal,

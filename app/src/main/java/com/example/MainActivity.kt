@@ -13,8 +13,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -497,10 +505,35 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                         .fillMaxSize()
                         .then(if (useRail) Modifier.widthIn(max = 840.dp) else Modifier)
                 ) {
-                    Crossfade(
+                    AnimatedContent(
                         targetState = selectedTab,
-                        animationSpec = tween(durationMillis = 200),
-                        label = "tab_crossfade",
+                        transitionSpec = {
+                            val movingForward = targetState.ordinal >= initialState.ordinal
+                            val enterOffset: (Int) -> Int = { full ->
+                                if (movingForward) (full * 0.06f).toInt() else -(full * 0.06f).toInt()
+                            }
+                            val exitOffset: (Int) -> Int = { full ->
+                                if (movingForward) -(full * 0.04f).toInt() else (full * 0.04f).toInt()
+                            }
+                            (fadeIn(
+                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                            ) + slideInHorizontally(
+                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                initialOffsetX = enterOffset
+                            ) + scaleIn(
+                                initialScale = 0.985f,
+                                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                            )) togetherWith (fadeOut(
+                                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                            ) + slideOutHorizontally(
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                targetOffsetX = exitOffset
+                            ) + scaleOut(
+                                targetScale = 0.99f,
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                            ))
+                        },
+                        label = "tab_directional_transition",
                         modifier = Modifier.fillMaxSize()
                     ) { tab ->
                         when (tab) {

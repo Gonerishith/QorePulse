@@ -284,6 +284,31 @@ class HealthRepository(
             )
         }
 
+        /**
+         * Derives a real resting/sleeping heart rate (10th percentile of real HEART_RATE samples
+         * captured inside the user's latest sleep session) when no RestingHeartRateRecord exists.
+         * Returns null when fewer than 5 real samples exist in the sleep window.
+         */
+        fun computeSleepRestingHrFallback(
+            vitals: List<VitalSampleEntity>,
+            sleep: SleepSummary?
+        ): Double? {
+            if (sleep == null) return null
+            val hrValues = vitals
+                .asSequence()
+                .filter {
+                    it.metricType == VitalType.HEART_RATE.name &&
+                        it.timestampMillis in sleep.startEpochMillis..sleep.endEpochMillis &&
+                        it.value in 30.0..180.0
+                }
+                .map { it.value }
+                .sorted()
+                .toList()
+            if (hrValues.size < 5) return null
+            val idx = ((hrValues.size - 1) * 0.10).toInt().coerceIn(0, hrValues.lastIndex)
+            return hrValues[idx]
+        }
+
         fun buildActivitySeries(
             rows: List<DailyActivityEntity>,
             mode: RangeMode,

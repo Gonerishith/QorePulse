@@ -24,6 +24,7 @@ import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.Vo2MaxRecord
 import androidx.health.connect.client.records.WeightRecord
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import com.example.data.db.DailyActivityEntity
@@ -36,6 +37,8 @@ import com.example.data.model.SleepStageType
 import com.example.data.model.VitalType
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.Period
 import java.time.ZoneId
 import kotlin.reflect.KClass
 
@@ -222,6 +225,68 @@ class HealthConnectManager(private val context: Context) {
                 totalKcalMap[key] = (totalKcalMap[key] ?: 0.0) + rec.energy.inKilocalories
             }
         } else skipped += "Total kcal"
+
+        // Authoritative daily aggregates (bypasses pagination caps & handles midnight splits)
+        val aggregateMetrics = buildSet {
+            if (isAllowed(StepsRecord::class)) add(StepsRecord.COUNT_TOTAL)
+            if (isAllowed(DistanceRecord::class)) add(DistanceRecord.DISTANCE_TOTAL)
+            if (isAllowed(ActiveCaloriesBurnedRecord::class)) add(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL)
+            if (isAllowed(TotalCaloriesBurnedRecord::class)) add(TotalCaloriesBurnedRecord.ENERGY_TOTAL)
+        }
+        val startLocal = LocalDate.now(zone).minusDays(daysBack).atStartOfDay()
+        val endLocal = LocalDateTime.now(zone)
+        if (aggregateMetrics.isNotEmpty() && endLocal.isAfter(startLocal)) {
+            val buckets = runCatching {
+                client.aggregateGroupByPeriod(
+                    AggregateGroupByPeriodRequest(
+                        metrics = aggregateMetrics,
+                        timeRangeFilter = TimeRangeFilter.between(startLocal, endLocal),
+                        timeRangeSlicer = Period.ofDays(1)
+                    )
+                )
+            }.getOrNull().orEmpty()
+
+            buckets.forEach { bucket ->
+                val dateIso = bucket.startTime.toLocalDate().toString()
+                val origins = bucket.result.dataOrigins.map { it.packageName }
+                val existingSourcesForDay = buildSet {
+                    stepsMap.keys.forEach { if (it.dateIso == dateIso) add(it.source) }
+                    distanceMap.keys.forEach { if (it.dateIso == dateIso) add(it.source) }
+                    activeKcalMap.keys.forEach { if (it.dateIso == dateIso) add(it.source) }
+                    totalKcalMap.keys.forEach { if (it.dateIso == dateIso) add(it.source) }
+                }
+                val targetSource = existingSourcesForDay.firstOrNull { it in origins }
+                    ?: origins.firstOrNull()
+                    ?: existingSourcesForDay.firstOrNull()
+                    ?: return@forEach
+                val key = DayKey(dateIso, targetSource)
+
+                if (isAllowed(StepsRecord::class)) {
+                    val aggSteps = bucket.result[StepsRecord.COUNT_TOTAL]
+                    if (aggSteps != null && aggSteps > (stepsMap[key] ?: -1L)) {
+                        stepsMap[key] = aggSteps
+                    }
+                }
+                if (isAllowed(DistanceRecord::class)) {
+                    val aggDist = bucket.result[DistanceRecord.DISTANCE_TOTAL]?.inMeters
+                    if (aggDist != null && aggDist > (distanceMap[key] ?: -1.0)) {
+                        distanceMap[key] = aggDist
+                    }
+                }
+                if (isAllowed(ActiveCaloriesBurnedRecord::class)) {
+                    val aggActive = bucket.result[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories
+                    if (aggActive != null && aggActive > (activeKcalMap[key] ?: -1.0)) {
+                        activeKcalMap[key] = aggActive
+                    }
+                }
+                if (isAllowed(TotalCaloriesBurnedRecord::class)) {
+                    val aggTotal = bucket.result[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories
+                    if (aggTotal != null && aggTotal > (totalKcalMap[key] ?: -1.0)) {
+                        totalKcalMap[key] = aggTotal
+                    }
+                }
+            }
+        }
 
         val allDayKeys = buildSet {
             addAll(stepsMap.keys)
@@ -523,12 +588,14 @@ class HealthConnectManager(private val context: Context) {
     ): List<T> {
         val collected = mutableListOf<T>()
         var pageToken: String? = null
+        val maxRecords = if (recordType == HeartRateRecord::class) 15_000 else 10_000
         do {
             val response = runCatching {
                 client.readRecords(
                     ReadRecordsRequest(
                         recordType = recordType,
                         timeRangeFilter = TimeRangeFilter.between(start, end),
+                        ascendingOrder = false,
                         pageSize = 500,
                         pageToken = pageToken
                     )
@@ -536,7 +603,7 @@ class HealthConnectManager(private val context: Context) {
             }.getOrNull() ?: break
             collected.addAll(response.records)
             pageToken = response.pageToken
-        } while (!pageToken.isNullOrEmpty() && collected.size < 10_000)
+        } while (!pageToken.isNullOrEmpty() && collected.size < maxRecords)
         return collected
     }
 

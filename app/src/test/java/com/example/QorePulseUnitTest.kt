@@ -967,5 +967,53 @@ class QorePulseUnitTest {
         assertTrue(com.example.data.ble.BleDeviceRepository.isLikelyPebbleName("PFB21-A1B2"))
         assertFalse(com.example.data.ble.BleDeviceRepository.isLikelyPebbleName("Living Room TV"))
     }
+
+    @Test
+    fun computeSleepRestingHrFallback_usesLowPercentileOnlyWhenSufficientSleepSamplesExist() {
+        val sleep = com.example.data.model.SleepSummary(
+            sessionId = "s1",
+            dateIso = "2026-12-25",
+            startEpochMillis = 1_000L,
+            endEpochMillis = 10_000L,
+            totalMinutes = 305,
+            deepMinutes = 80,
+            lightMinutes = 180,
+            remMinutes = 45,
+            awakeMinutes = 0,
+            sourcePackage = "com.pebble.plus",
+            stages = emptyList()
+        )
+        fun hr(id: String, ts: Long, bpm: Double) = VitalSampleEntity(
+            sampleId = id,
+            metricType = com.example.data.model.VitalType.HEART_RATE.name,
+            dateIso = "2026-12-25",
+            timestampMillis = ts,
+            value = bpm,
+            unit = "bpm",
+            sourcePackage = "com.pebble.plus"
+        )
+
+        // Fewer than 5 samples returns null honestly
+        val tooFew = listOf(hr("1", 2_000L, 58.0), hr("2", 3_000L, 60.0), hr("3", 4_000L, 62.0))
+        assertNull(HealthRepository.computeSleepRestingHrFallback(tooFew, sleep))
+
+        // Out-of-window samples ignored; picks 10th percentile of in-window HR samples
+        val samples = listOf(
+            hr("out", 500L, 42.0), // outside sleep window
+            hr("a", 2_000L, 54.0),
+            hr("b", 3_000L, 56.0),
+            hr("c", 4_000L, 58.0),
+            hr("d", 5_000L, 60.0),
+            hr("e", 6_000L, 62.0),
+            hr("f", 7_000L, 64.0),
+            hr("g", 8_000L, 66.0),
+            hr("h", 8_500L, 68.0),
+            hr("i", 9_000L, 70.0),
+            hr("j", 9_500L, 72.0),
+            hr("k", 9_900L, 74.0)
+        )
+        assertEquals(56.0, HealthRepository.computeSleepRestingHrFallback(samples, sleep)!!, 0.01)
+    }
 }
+
 

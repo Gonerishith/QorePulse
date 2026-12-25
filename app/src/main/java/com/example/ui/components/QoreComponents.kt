@@ -7,6 +7,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -29,6 +30,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -112,7 +115,7 @@ import kotlin.math.sin
  */
 @Composable
 fun AuroraHeaderWash(modifier: Modifier = Modifier) {
-    FrostedAmbientBackdrop(modifier = modifier, height = 260.dp)
+    FrostedAmbientBackdrop(modifier = modifier, height = 520.dp)
 }
 
 /**
@@ -159,9 +162,24 @@ fun SegmentedSpectrumRing(
             val segSweep = (360f - segments * gapDeg) / segments
             val startOffset = -85f
 
+            // Subtle frosted dark disc on bright hero photos so white digits & arc stay crisp
+            if (onHeroDark) {
+                drawCircle(
+                    color = Color(0x6E0B1A26),
+                    radius = (this.size.minDimension / 2f) - 1.dp.toPx(),
+                    center = Offset(this.size.width / 2f, this.size.height / 2f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.28f),
+                    radius = (this.size.minDimension / 2f) - 1.dp.toPx(),
+                    center = Offset(this.size.width / 2f, this.size.height / 2f),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
+
             // Subtle outer halo ring (Reference Screenshot 2 touch)
             drawArc(
-                color = if (onHeroDark) Color.White.copy(alpha = 0.14f) else c.outline.copy(alpha = 0.55f),
+                color = if (onHeroDark) Color.White.copy(alpha = 0.22f) else c.outline.copy(alpha = 0.55f),
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -313,43 +331,76 @@ fun FloatingPillNavBar(
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
         ) {
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
             ) {
-                items.forEach { (tab, label, icons) ->
-                    val selected = tab == selectedTab
-                    val bg by animateColorAsState(
-                        targetValue = if (selected) c.activePill else Color.Transparent,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "nav_bg"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (selected) c.onActivePill else c.ink,
-                        label = "nav_tint"
-                    )
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(bg)
-                            .testTag("nav_${tab.route}")
-                            .semantics { contentDescription = label }
-                            .clickable(role = Role.Tab) {
-                                if (tab != selectedTab) haptics.tick()
-                                onSelectTab(tab)
-                            }
-                    ) {
-                        Icon(
-                            imageVector = if (selected) icons.first else icons.second,
-                            contentDescription = label,
-                            tint = iconTint,
-                            modifier = Modifier.size(22.dp)
+                val pillSize = 48.dp
+                val selectedIdx = items.indexOfFirst { it.first == selectedTab }.coerceAtLeast(0)
+                val stepWidth = if (items.size > 1) (maxWidth - pillSize) / (items.size - 1) else 0.dp
+                val indicatorOffset by animateDpAsState(
+                    targetValue = stepWidth * selectedIdx,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "nav_indicator_offset"
+                )
+
+                // Gliding active circular pill behind the selected tab icon
+                Box(
+                    modifier = Modifier
+                        .offset(x = indicatorOffset)
+                        .size(pillSize)
+                        .clip(CircleShape)
+                        .background(c.activePill)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items.forEach { (tab, label, icons) ->
+                        val selected = tab == selectedTab
+                        val iconTint by animateColorAsState(
+                            targetValue = if (selected) c.onActivePill else c.ink,
+                            animationSpec = tween(durationMillis = 200),
+                            label = "nav_tint"
                         )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 0.96f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "nav_icon_scale"
+                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(pillSize)
+                                .clip(CircleShape)
+                                .testTag("nav_${tab.route}")
+                                .semantics { contentDescription = label }
+                                .clickable(role = Role.Tab) {
+                                    if (tab != selectedTab) haptics.tick()
+                                    onSelectTab(tab)
+                                }
+                        ) {
+                            Icon(
+                                imageVector = if (selected) icons.first else icons.second,
+                                contentDescription = label,
+                                tint = iconTint,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                            )
+                        }
                     }
                 }
             }

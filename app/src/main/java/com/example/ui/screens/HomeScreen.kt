@@ -370,7 +370,7 @@ fun HomeScreen(
                             StaggeredMetricEntrance(index = 1, modifier = Modifier.weight(1f)) {
                                 HeroQuickPill(
                                     value = homeState.latestRestingHr?.let { "${it.toInt()} bpm" } ?: Formatters.UNAVAILABLE,
-                                    label = "Resting HR",
+                                    label = if (homeState.isRestingHrFromSleep) "Sleep HR" else "Resting HR",
                                     onClick = { onNavigate(AppTab.VITALS) },
                                     modifier = Modifier
                                         .fillMaxWidth()
