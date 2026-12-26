@@ -165,7 +165,8 @@ class UserPreferencesRepository(private val context: Context) {
             aiCoachBriefingJson = prefs[Keys.AI_COACH_BRIEFING_JSON]?.takeIf { it.isNotBlank() },
             lastAiCoachGeneratedMillis = prefs[Keys.LAST_AI_COACH_GENERATED_MILLIS],
             lastAiCoachNotifiedMillis = prefs[Keys.LAST_AI_COACH_NOTIFIED_MILLIS],
-            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]?.takeIf { it.isNotBlank() }
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]
+                ?.takeIf { it.isNotBlank() && !it.equals("Gonerishith/QorePulse-Updates", ignoreCase = true) }
                 ?: com.example.data.update.DEFAULT_UPDATES_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             installedReleaseTag = prefs[Keys.INSTALLED_RELEASE_TAG]?.takeIf { it.isNotBlank() },

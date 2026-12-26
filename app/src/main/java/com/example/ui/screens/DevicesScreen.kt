@@ -1281,7 +1281,7 @@ fun DevicesScreen(
                             OutlinedTextField(
                                 value = githubRepoInput,
                                 onValueChange = { githubRepoInput = it },
-                                placeholder = { Text("Gonerishith/QorePulse-Updates") },
+                                placeholder = { Text("Gonerishith/QorePulse") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier

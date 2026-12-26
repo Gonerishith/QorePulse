@@ -81,30 +81,32 @@ class ExampleRobolectricTest {
     val manifestJson = """
       {
         "versionCode": 2,
-        "versionName": "1.0.1",
-        "downloadUrl": "https://github.com/Gonerishith/QorePulse-Updates/releases/download/v1.0.1-b2/QorePulse-v1.0.1-b2.apk",
+        "versionName": "1.1.0",
+        "tagName": "v1.1.0",
+        "downloadUrl": "https://github.com/Gonerishith/QorePulse/releases/download/v1.1.0/QorePulse-v1.1.0-b2.apk",
         "sha256": "$validSha",
         "releaseNotes": "Bug fixes and improvements",
         "mandatory": false
       }
     """.trimIndent()
 
-    val parsed = GithubUpdateHelper.parseManifestJson(manifestJson, "Gonerishith/QorePulse-Updates")
+    val parsed = GithubUpdateHelper.parseManifestJson(manifestJson, "Gonerishith/QorePulse")
     assertNotNull(parsed)
     assertEquals(2, parsed!!.versionCode)
-    assertEquals("1.0.1", parsed.versionName)
+    assertEquals("1.1.0", parsed.versionName)
+    assertEquals("v1.1.0", parsed.tagName)
     assertEquals(validSha, parsed.sha256)
-    assertEquals("QorePulse v1.0.1", parsed.title)
+    assertEquals("QorePulse v1.1.0", parsed.title)
     assertEquals("manifest", parsed.sourceKind)
     assertEquals(false, parsed.mandatory)
 
     // Reject insecure HTTP URL
     val httpManifest = manifestJson.replace("https://", "http://")
-    assertNull(GithubUpdateHelper.parseManifestJson(httpManifest, "Gonerishith/QorePulse-Updates"))
+    assertNull(GithubUpdateHelper.parseManifestJson(httpManifest, "Gonerishith/QorePulse"))
 
     // Reject missing or malformed SHA-256
     val badShaManifest = manifestJson.replace(validSha, "not-a-valid-hash")
-    assertNull(GithubUpdateHelper.parseManifestJson(badShaManifest, "Gonerishith/QorePulse-Updates"))
+    assertNull(GithubUpdateHelper.parseManifestJson(badShaManifest, "Gonerishith/QorePulse"))
 
     // Strict monotonic versionCode check: never downgrade or reinstall same version
     assertTrue(

@@ -1465,7 +1465,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             }
             val normalized = GithubUpdateHelper.normalizeRepoSlug(trimmed)
             if (normalized == null) {
-                _snackbarEvents.emit("Enter a valid GitHub repo (e.g. Gonerishith/QorePulse-Updates).")
+                _snackbarEvents.emit("Enter a valid GitHub repo (e.g. Gonerishith/QorePulse).")
                 return@launch
             }
             prefsRepo.setGithubRepoSlug(normalized)

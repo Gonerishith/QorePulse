@@ -25,7 +25,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 
-const val DEFAULT_UPDATES_REPO_SLUG = "Gonerishith/QorePulse-Updates"
+const val DEFAULT_UPDATES_REPO_SLUG = "Gonerishith/QorePulse"
 const val AUTO_UPDATE_INTERVAL_MILLIS = 6L * 60L * 60L * 1000L // 6 hours
 
 data class GithubReleaseInfo(
