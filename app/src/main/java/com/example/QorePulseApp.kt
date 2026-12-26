@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Application
+import com.example.data.ai.AiCoachHistoryRepository
+import com.example.data.ai.OpenRouterCoachService
 import com.example.data.ble.BleDeviceRepository
 import com.example.data.db.QoreDatabase
 import com.example.data.health.HealthConnectManager
@@ -8,6 +10,7 @@ import com.example.data.health.HealthSyncScheduler
 import com.example.data.prefs.UserPreferencesRepository
 import com.example.data.repository.ExportRepository
 import com.example.data.repository.HealthRepository
+import com.example.data.sports.SportsSessionTracker
 import com.example.data.update.GithubUpdateRepository
 
 class AppContainer(val application: Application) {
@@ -24,11 +27,17 @@ class AppContainer(val application: Application) {
         context = application,
         dao = database.qoreDao()
     )
+    val sportsTracker: SportsSessionTracker = SportsSessionTracker(application)
     val exportRepository: ExportRepository = ExportRepository(
         context = application,
         dao = database.qoreDao()
     )
     val githubUpdateRepository: GithubUpdateRepository = GithubUpdateRepository(application)
+    val aiCoachService: OpenRouterCoachService = OpenRouterCoachService(
+        dao = database.qoreDao(),
+        prefsRepo = preferences
+    )
+    val aiCoachHistoryRepository: AiCoachHistoryRepository = AiCoachHistoryRepository(application)
 }
 
 class QorePulseApp : Application() {

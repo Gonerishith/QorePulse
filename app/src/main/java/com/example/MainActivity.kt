@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,7 +22,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -37,11 +40,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.CircularProgressIndicator
@@ -74,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppTab
 import com.example.data.model.HealthConnectAvailability
 import com.example.data.notifications.QoreNotificationHelper
+import com.example.data.sports.SportSessionStatus
 import com.example.ui.QoreViewModel
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.FloatingPillNavBar
@@ -81,11 +87,14 @@ import com.example.ui.components.QorePullToRefreshIndicator
 import com.example.ui.components.WorkoutDetailSheet
 import com.example.ui.components.rememberQoreHaptics
 import com.example.ui.screens.ActivityScreen
+import com.example.ui.screens.AiCoachFullScreen
 import com.example.ui.screens.BlePairingScreen
 import com.example.ui.screens.DevicesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SleepScreen
+import com.example.ui.screens.SportsScreen
+import com.example.ui.screens.VitalDetailScreen
 import com.example.ui.screens.VitalsScreen
 import com.example.ui.theme.QorePulseTheme
 import com.example.ui.theme.QoreTheme
@@ -170,8 +179,13 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
     val sleepState by viewModel.sleepTabState.collectAsStateWithLifecycle()
     val vitalsState by viewModel.vitalsTabState.collectAsStateWithLifecycle()
     val vitalsFocusSection by viewModel.vitalsFocusSection.collectAsStateWithLifecycle()
+    val selectedVitalDetail by viewModel.selectedVitalDetail.collectAsStateWithLifecycle()
+    val vitalDetailState by viewModel.vitalDetailState.collectAsStateWithLifecycle()
     val selectedWorkoutDetail by viewModel.selectedWorkoutDetail.collectAsStateWithLifecycle()
+    val activeSportSession by viewModel.activeSportSession.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val aiCoachState by viewModel.aiCoachState.collectAsStateWithLifecycle()
+    val isAiCoachExpanded by viewModel.isAiCoachExpanded.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showCustomDateDialog by remember { mutableStateOf(false) }
@@ -265,6 +279,12 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         }
     }
 
+    val sportsSensorPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.onSportsPermissionsUpdated()
+    }
+
     val enableBluetoothLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
@@ -327,6 +347,18 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         ) {
             didAutoCheckUpdates = true
             viewModel.checkForUpdates(manual = false)
+        }
+    }
+
+    // Refresh AI Health & Nutrition Coach when entering the app if today's briefing is missing or stale
+    var didTriggerAppOpenCoach by remember { mutableStateOf(false) }
+    LaunchedEffect(preferencesLoaded, prefs.profile.onboardingCompleted) {
+        if (!didTriggerAppOpenCoach && preferencesLoaded && prefs.profile.onboardingCompleted) {
+            didTriggerAppOpenCoach = true
+            viewModel.refreshAiCoach(
+                trigger = com.example.data.ai.OpenRouterCoachService.TRIGGER_APP_OPEN,
+                forceRefresh = false
+            )
         }
     }
 
@@ -435,7 +467,7 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
         return
     }
 
-    BackHandler(enabled = selectedTab != AppTab.HOME) {
+    BackHandler(enabled = selectedTab != AppTab.HOME && !isAiCoachExpanded) {
         viewModel.selectTab(AppTab.HOME)
     }
 
@@ -455,6 +487,7 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                     val railItems = listOf(
                         Triple(AppTab.HOME, "Home", Icons.Rounded.Home to Icons.Outlined.Home),
                         Triple(AppTab.ACTIVITY, "Activity", Icons.Rounded.DirectionsRun to Icons.Outlined.DirectionsRun),
+                        Triple(AppTab.SPORTS, "Sports", Icons.Rounded.FitnessCenter to Icons.Outlined.FitnessCenter),
                         Triple(AppTab.SLEEP, "Sleep", Icons.Rounded.Bedtime to Icons.Outlined.Bedtime),
                         Triple(AppTab.VITALS, "Vitals", Icons.Rounded.Favorite to Icons.Outlined.FavoriteBorder),
                         Triple(AppTab.DEVICES, "Profile", Icons.Rounded.Person to Icons.Outlined.Person)
@@ -549,10 +582,27 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 unitSystem = prefs.unitSystem,
                                 selectedSource = prefs.selectedSource,
                                 bleState = bleState,
+                                aiCoachState = aiCoachState,
                                 onRequestPermissions = { requestHealthPermissions() },
                                 onEditProfile = { viewModel.openEditProfile() },
                                 onOpenBlePairing = { viewModel.openBlePairingScreen() },
-                                onNavigate = { viewModel.selectTab(it) }
+                                onRefreshAiCoach = {
+                                    viewModel.refreshAiCoach(
+                                        trigger = com.example.data.ai.OpenRouterCoachService.TRIGGER_MANUAL,
+                                        forceRefresh = true
+                                    )
+                                },
+                                onAskAiCoach = { question, label ->
+                                    viewModel.askAiCoach(question = question, promptLabel = label)
+                                },
+                                onClearAiCoachReply = {
+                                    viewModel.clearAiCoachReply()
+                                },
+                                onExpandAiCoach = {
+                                    viewModel.openAiCoachFullScreen()
+                                },
+                                onNavigate = { viewModel.selectTab(it) },
+                                onOpenVitalDetail = { viewModel.openVitalDetail(it) }
                             )
                             AppTab.ACTIVITY -> ActivityScreen(
                                 state = activityState,
@@ -569,27 +619,86 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 onEditProfile = { viewModel.openEditProfile() },
                                 onNavigateToVitalSection = { viewModel.navigateToVitalSection(it) }
                             )
+                            AppTab.SPORTS -> SportsScreen(
+                                sessionState = activeSportSession,
+                                recentWorkouts = activityState.workouts,
+                                unitSystem = prefs.unitSystem,
+                                bleConnected = bleState.connectionStatus == com.example.data.ble.BleConnectionStatus.CONNECTED,
+                                bleLiveBpm = bleState.liveHeartRateBpm,
+                                onStartMode = { mode ->
+                                    val perms = buildList {
+                                        if (mode.usesSteps && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                                            !viewModel.sportsTracker.hasActivityRecognitionPermission()
+                                        ) {
+                                            add(Manifest.permission.ACTIVITY_RECOGNITION)
+                                        }
+                                        if (mode.usesGps && !viewModel.sportsTracker.hasLocationPermission()) {
+                                            add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                        }
+                                    }
+                                    viewModel.startSportSession(mode)
+                                    if (perms.isNotEmpty()) {
+                                        sportsSensorPermissionLauncher.launch(perms.toTypedArray())
+                                    }
+                                },
+                                onPauseSession = { viewModel.pauseSportSession() },
+                                onResumeSession = { viewModel.resumeSportSession() },
+                                onFinishAndSave = { viewModel.finishAndSaveSportSession() },
+                                onDiscardSession = { viewModel.discardSportSession() },
+                                onIncrementJump = { viewModel.incrementSportJump() },
+                                onRequestSensorPermissions = { needsSteps, needsLoc ->
+                                    val perms = buildList {
+                                        if (needsSteps && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                            add(Manifest.permission.ACTIVITY_RECOGNITION)
+                                        }
+                                        if (needsLoc) {
+                                            add(Manifest.permission.ACCESS_FINE_LOCATION)
+                                            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                        }
+                                    }
+                                    if (perms.isNotEmpty()) {
+                                        sportsSensorPermissionLauncher.launch(perms.toTypedArray())
+                                    }
+                                },
+                                onWorkoutClick = { viewModel.openWorkoutDetail(it) },
+                                onBack = { viewModel.selectTab(AppTab.HOME) },
+                                onOpenBlePairing = { viewModel.openBlePairingScreen() }
+                            )
                             AppTab.SLEEP -> SleepScreen(
                                 state = sleepState,
                                 selectedDay = selectedDay,
                                 sleepGoalMinutes = prefs.sleepGoalMinutes,
+                                unitSystem = prefs.unitSystem,
                                 onSelectDay = { viewModel.selectDay(it) },
                                 onAdjustSleepGoal = { viewModel.adjustSleepGoal(it) },
                                 onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) }
                             )
-                            AppTab.VITALS -> VitalsScreen(
-                                state = vitalsState,
-                                userAge = prefs.profile.age,
-                                profileMetrics = profileMetrics,
-                                rangeMode = rangeMode,
-                                bounds = bounds,
-                                unitSystem = prefs.unitSystem,
-                                focusSection = vitalsFocusSection,
-                                onConsumeFocusSection = { viewModel.clearVitalFocusSection() },
-                                onSelectMode = { viewModel.selectRangeMode(it) },
-                                onShiftPeriod = { viewModel.shiftPeriod(it) },
-                                onOpenCustomPicker = { showCustomDateDialog = true }
-                            )
+                            AppTab.VITALS -> if (selectedVitalDetail != null) {
+                                VitalDetailScreen(
+                                    state = vitalDetailState,
+                                    unitSystem = prefs.unitSystem,
+                                    onBack = { viewModel.closeVitalDetail() },
+                                    onSelectRangeMode = { viewModel.selectVitalDetailRangeMode(it) },
+                                    onSelectAnchorDate = { viewModel.selectVitalDetailAnchorDate(it) },
+                                    onShiftPeriod = { viewModel.shiftVitalDetailPeriod(it) }
+                                )
+                            } else {
+                                VitalsScreen(
+                                    state = vitalsState,
+                                    userAge = prefs.profile.age,
+                                    profileMetrics = profileMetrics,
+                                    rangeMode = rangeMode,
+                                    bounds = bounds,
+                                    unitSystem = prefs.unitSystem,
+                                    focusSection = vitalsFocusSection,
+                                    onConsumeFocusSection = { viewModel.clearVitalFocusSection() },
+                                    onSelectMode = { viewModel.selectRangeMode(it) },
+                                    onShiftPeriod = { viewModel.shiftPeriod(it) },
+                                    onOpenCustomPicker = { showCustomDateDialog = true },
+                                    onOpenVitalDetail = { viewModel.openVitalDetail(it) }
+                                )
+                            }
                             AppTab.DEVICES -> DevicesScreen(
                                 hcAvailability = hcAvailability,
                                 permissionState = permissionState,
@@ -647,6 +756,7 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 },
                                 onToggleNotifyGoal = { viewModel.setNotifyGoalReached(it) },
                                 onToggleNotifySync = { viewModel.setNotifyBackgroundSync(it) },
+                                onToggleNotifyAiCoach = { viewModel.setNotifyAiCoach(it) },
                                 updateState = updateState,
                                 onSaveGithubRepo = { viewModel.saveGithubRepoSlug(it) },
                                 onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
@@ -660,15 +770,22 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                     }
                 }
 
+                val isLiveSportFullscreen =
+                    selectedTab == AppTab.SPORTS && activeSportSession.status != SportSessionStatus.IDLE
+
                 SnackbarHost(
                     hostState = snackbarHostState,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = if (useRail) 20.dp else 88.dp, start = 16.dp, end = 16.dp)
+                        .padding(
+                            bottom = if (useRail || isLiveSportFullscreen) 20.dp else 88.dp,
+                            start = 16.dp,
+                            end = 16.dp
+                        )
                 )
 
-                if (!useRail) {
+                if (!useRail && !isLiveSportFullscreen) {
                     FloatingPillNavBar(
                         selectedTab = selectedTab,
                         onSelectTab = { viewModel.selectTab(it) },
@@ -677,6 +794,35 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                 }
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = isAiCoachExpanded,
+        enter = slideInVertically(
+            initialOffsetY = { it },
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+        exit = slideOutVertically(
+            targetOffsetY = { it },
+            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 180))
+    ) {
+        AiCoachFullScreen(
+            coachState = aiCoachState,
+            profile = prefs.profile,
+            onClose = { viewModel.closeAiCoachFullScreen() },
+            onEditProfile = { viewModel.openEditProfile() },
+            onAskCoach = { question, label ->
+                viewModel.askAiCoach(question = question, promptLabel = label)
+            },
+            onNewChat = { viewModel.startNewCoachChat() },
+            onSelectSession = { sessionId -> viewModel.selectCoachSession(sessionId) },
+            onDeleteSession = { sessionId -> viewModel.deleteCoachSession(sessionId) },
+            onClearHistory = { viewModel.clearCoachHistory() },
+            onMessageFeedback = { messageId, feedback ->
+                viewModel.setCoachMessageFeedback(messageId, feedback)
+            }
+        )
     }
 
     if (showCustomDateDialog) {

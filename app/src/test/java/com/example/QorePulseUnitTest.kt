@@ -1014,6 +1014,98 @@ class QorePulseUnitTest {
         )
         assertEquals(56.0, HealthRepository.computeSleepRestingHrFallback(samples, sleep)!!, 0.01)
     }
+
+    @Test
+    fun sportsCatalog_verifiesPerModeMetricsAndCalculations() {
+        val all = com.example.data.model.SportsCatalog.allModes
+        assertTrue(all.size >= 60)
+
+        val running = com.example.data.model.SportsCatalog.findById("running")!!
+        val walking = com.example.data.model.SportsCatalog.findById("walking")!!
+        val cycling = com.example.data.model.SportsCatalog.findById("cycling")!!
+        val spinning = com.example.data.model.SportsCatalog.findById("spinning_bike")!!
+        val rope = com.example.data.model.SportsCatalog.findById("rope_skipping")!!
+        val chess = com.example.data.model.SportsCatalog.findById("chess")!!
+        val checkers = com.example.data.model.SportsCatalog.findById("checkers")!!
+        val board = com.example.data.model.SportsCatalog.findById("board_games")!!
+        val driving = com.example.data.model.SportsCatalog.findById("driving")!!
+
+        // Running & Walking -> Steps, BPM, Distance, Calories
+        val expectedWalkRun = listOf(
+            com.example.data.model.SportMetricField.STEPS,
+            com.example.data.model.SportMetricField.BPM,
+            com.example.data.model.SportMetricField.DISTANCE,
+            com.example.data.model.SportMetricField.CALORIES
+        )
+        assertEquals(expectedWalkRun, running.metrics)
+        assertEquals(expectedWalkRun, walking.metrics)
+
+        // Cycling & Spinning Bike -> ONLY BPM, Distance, Calories (no Steps)
+        val expectedCycling = listOf(
+            com.example.data.model.SportMetricField.BPM,
+            com.example.data.model.SportMetricField.DISTANCE,
+            com.example.data.model.SportMetricField.CALORIES
+        )
+        assertEquals(expectedCycling, cycling.metrics)
+        assertEquals(expectedCycling, spinning.metrics)
+
+        // Rope Skipping -> Jumps, BPM, Calories
+        assertTrue(com.example.data.model.SportMetricField.JUMPS in rope.metrics)
+        assertTrue(com.example.data.model.SportMetricField.DISTANCE !in rope.metrics)
+
+        // Chess, Checkers, Board Games -> BPM & Calories only
+        listOf(chess, checkers, board).forEach { game ->
+            assertEquals(
+                listOf(
+                    com.example.data.model.SportMetricField.BPM,
+                    com.example.data.model.SportMetricField.CALORIES
+                ),
+                game.metrics
+            )
+        }
+
+        // Driving -> BPM, Distance, Calories (GPS enabled, no Steps)
+        assertEquals(expectedCycling, driving.metrics)
+        assertTrue(driving.usesGps)
+        assertFalse(driving.usesSteps)
+
+        // Unique IDs across catalog
+        assertEquals(all.size, all.map { it.id }.toSet().size)
+
+        // Search and category filtering
+        assertTrue(com.example.data.model.SportsCatalog.filter("chess", null).any { it.id == "chess" })
+        assertTrue(
+            com.example.data.model.SportsCatalog.filter("", com.example.data.model.SportCategory.INDOOR_GAMES)
+                .any { it.id == "board_games" }
+        )
+
+        // Deterministic MET calorie and timer formatting
+        val kcal = com.example.data.model.SportsCatalog.estimateCaloriesKcal(met = 10.0, weightKg = 70.0, elapsedSeconds = 1800L)
+        assertEquals(350.0, kcal, 0.01)
+        assertEquals("05:09", com.example.data.model.SportsCatalog.formatElapsedTimer(309L))
+        assertEquals("1:02:03", com.example.data.model.SportsCatalog.formatElapsedTimer(3723L))
+        assertEquals("QorePulse", Formatters.formatSourceName("com.aistudio.qorepulse.krmvtz"))
+
+        // Shortcut pills & Quick Start 2x2 verification
+        val qs = com.example.data.model.SportsCatalog.featuredModes.map { it.id }
+        assertEquals(listOf("walking", "running", "cycling", "hiking"), qs)
+        assertTrue(com.example.data.model.SportsCatalog.filterByShortcut("", com.example.data.model.SportShortcut.OUTDOOR).any { it.id == "running" })
+        assertTrue(com.example.data.model.SportsCatalog.filterByShortcut("", com.example.data.model.SportShortcut.INDOOR).any { it.id == "spinning_bike" })
+        assertTrue(com.example.data.model.SportsCatalog.filterByShortcut("", com.example.data.model.SportShortcut.CARDIO).any { it.id == "rope_skipping" })
+        assertTrue(com.example.data.model.SportsCatalog.filterByShortcut("", com.example.data.model.SportShortcut.MIND_BODY).any { it.id == "yoga" })
+        assertTrue(com.example.data.model.SportsCatalog.filterByShortcut("", com.example.data.model.SportShortcut.GAMES).any { it.id == "chess" })
+        assertTrue(com.example.data.model.SportsCatalog.filterByShortcut("", com.example.data.model.SportShortcut.DRIVE).any { it.id == "driving" })
+
+        // GPS route projection normalization
+        val pts = listOf(
+            com.example.data.sports.RoutePoint(12.9716, 77.5946, 1000L),
+            com.example.data.sports.RoutePoint(12.9750, 77.5990, 2000L)
+        )
+        val norm = com.example.ui.components.SportRouteProjection.normalize(pts)
+        assertEquals(2, norm.size)
+        assertTrue(norm[1].y < norm[0].y) // North is up on screen
+        assertTrue(norm[1].x > norm[0].x) // East is right on screen
+    }
 }
 
 

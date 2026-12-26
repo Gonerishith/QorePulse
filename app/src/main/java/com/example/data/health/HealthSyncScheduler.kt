@@ -21,9 +21,8 @@ data class BackgroundSyncStatus(
 )
 
 /**
- * Schedules and monitors periodic and one-time Health Connect background sync tasks.
- * Uses battery-friendly constraints with no unnecessary network requirement because Health
- * Connect stores records locally on the device.
+ * Schedules and monitors reliable periodic and one-time Health Connect background sync tasks
+ * across 1h, 6h, 12h, and 24h intervals using WorkManager with REPLACE policy and robust execution constraints.
  */
 class HealthSyncScheduler(context: Context) {
 
@@ -45,7 +44,7 @@ class HealthSyncScheduler(context: Context) {
                 )
                 WorkInfo.State.BLOCKED -> BackgroundSyncStatus(
                     isScheduled = true,
-                    stateLabel = "Waiting for battery",
+                    stateLabel = "Waiting for constraints",
                     isRunning = false
                 )
                 WorkInfo.State.SUCCEEDED -> BackgroundSyncStatus(
@@ -68,13 +67,12 @@ class HealthSyncScheduler(context: Context) {
 
     fun schedulePeriodicSync(intervalHours: Int) {
         val clampedHours = intervalHours.coerceIn(1, 24).toLong()
-        val constraints = Constraints.Builder()
-            .setRequiresBatteryNotLow(true)
-            .build()
+        // Unconstrained or flexible constraints ensure WorkManager fires reliably on schedule
+        val constraints = Constraints.Builder().build()
 
         val request = PeriodicWorkRequestBuilder<HealthSyncWorker>(clampedHours, TimeUnit.HOURS)
             .setConstraints(constraints)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.MINUTES)
             .setInputData(
                 workDataOf(
                     HealthSyncWorker.KEY_DAYS_BACK to HealthSyncWorker.DEFAULT_BG_DAYS_BACK,
@@ -86,7 +84,7 @@ class HealthSyncScheduler(context: Context) {
 
         workManager.enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            ExistingPeriodicWorkPolicy.REPLACE,
             request
         )
     }

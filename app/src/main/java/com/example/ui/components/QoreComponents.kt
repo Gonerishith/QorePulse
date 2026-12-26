@@ -51,12 +51,14 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Person
@@ -73,7 +75,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -310,6 +311,7 @@ fun FloatingPillNavBar(
     val items = listOf(
         Triple(AppTab.HOME, "Home", Icons.Rounded.Home to Icons.Outlined.Home),
         Triple(AppTab.ACTIVITY, "Activity", Icons.Rounded.DirectionsRun to Icons.Outlined.DirectionsRun),
+        Triple(AppTab.SPORTS, "Sports", Icons.Rounded.FitnessCenter to Icons.Outlined.FitnessCenter),
         Triple(AppTab.SLEEP, "Sleep", Icons.Rounded.Bedtime to Icons.Outlined.Bedtime),
         Triple(AppTab.VITALS, "Vitals", Icons.Rounded.Favorite to Icons.Outlined.FavoriteBorder),
         Triple(AppTab.DEVICES, "Profile", Icons.Rounded.Person to Icons.Outlined.Person)
@@ -319,7 +321,7 @@ fun FloatingPillNavBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center
     ) {
         FrostedGlassSurface(
@@ -328,12 +330,12 @@ fun FloatingPillNavBar(
             elevation = if (c.isDark) 20.dp else 14.dp,
             elevated = true,
             modifier = Modifier
-                .widthIn(max = 420.dp)
+                .widthIn(max = 460.dp)
                 .fillMaxWidth()
         ) {
             BoxWithConstraints(
                 modifier = Modifier
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
                     .fillMaxWidth()
             ) {
                 val pillSize = 48.dp
@@ -473,19 +475,7 @@ fun MetricPillCard(
         FrostedGlass.border(c = c, width = 1.dp)
     }
 
-    val shadowColor = if (glowColor != null) {
-        glowColor.copy(alpha = if (c.isDark) 0.22f else 0.12f)
-    } else {
-        if (c.isDark) Color.Black.copy(alpha = 0.40f) else Color(0xFF334155).copy(alpha = 0.08f)
-    }
-
     val surfaceModifier = modifier
-        .shadow(
-            elevation = if (glowColor != null) 9.dp else 5.dp,
-            shape = RoundedCornerShape(22.dp),
-            ambientColor = shadowColor,
-            spotColor = shadowColor
-        )
         .clip(RoundedCornerShape(22.dp))
         .then(
             if (onClick != null) Modifier.clickable {
@@ -798,40 +788,39 @@ fun SpotlightArchiveCard(
 ) {
     val c = QoreTheme.colors
     val haptics = rememberQoreHaptics()
-    val darkGlassRim = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (c.isDark) 0.28f else 0.22f),
-            Color.White.copy(alpha = 0.08f),
-            SpectrumCyan.copy(alpha = if (c.isDark) 0.20f else 0.16f)
+    val darkGlassRim = remember(c.isDark) {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = if (c.isDark) 0.28f else 0.22f),
+                Color.White.copy(alpha = 0.08f),
+                SpectrumCyan.copy(alpha = if (c.isDark) 0.20f else 0.16f)
+            )
         )
-    )
-    val darkGlassFill = Brush.verticalGradient(
-        colors = listOf(
-            c.spotlightCard.copy(alpha = if (c.isDark) 0.86f else 0.90f),
-            c.spotlightCard.copy(alpha = if (c.isDark) 0.72f else 0.82f)
+    }
+    val darkGlassFill = remember(c.spotlightCard, c.isDark) {
+        Brush.verticalGradient(
+            colors = listOf(
+                c.spotlightCard.copy(alpha = if (c.isDark) 0.88f else 0.92f),
+                c.spotlightCard.copy(alpha = if (c.isDark) 0.74f else 0.84f)
+            )
         )
-    )
-    val darkGlassSheen = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.12f),
-            Color.Transparent,
-            Color.White.copy(alpha = 0.03f)
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(620f, 420f)
-    )
+    }
+    val darkGlassSheen = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.12f),
+                Color.Transparent,
+                Color.White.copy(alpha = 0.03f)
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(620f, 420f)
+        )
+    }
     Surface(
         color = Color.Transparent,
         shape = RoundedCornerShape(28.dp),
         border = BorderStroke(1.dp, darkGlassRim),
-        modifier = modifier
-            .fillMaxWidth()
-            .shadow(
-                elevation = if (c.isDark) 14.dp else 10.dp,
-                shape = RoundedCornerShape(28.dp),
-                ambientColor = Color(0xFF0A1624).copy(alpha = 0.30f),
-                spotColor = Color(0xFF0A1624).copy(alpha = 0.30f)
-            )
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier

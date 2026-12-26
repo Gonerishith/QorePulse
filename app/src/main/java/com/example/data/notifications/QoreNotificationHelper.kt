@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -24,9 +26,12 @@ object QoreNotificationHelper {
 
     const val CHANNEL_SYNC = "qorepulse_sync_channel"
     const val CHANNEL_GOALS = "qorepulse_goals_channel"
+    const val CHANNEL_AI_COACH = "qorepulse_ai_coach_channel"
 
     private const val NOTIFICATION_ID_SYNC = 2001
     private const val NOTIFICATION_ID_GOAL = 2002
+    private const val NOTIFICATION_ID_AI_COACH = 2003
+    private const val NOTIFICATION_ACCENT_COLOR = 0xFF0F172A.toInt()
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -55,8 +60,16 @@ object QoreNotificationHelper {
         ).apply {
             description = "Celebrations when you reach your daily step target."
         }
+        val aiCoachChannel = NotificationChannel(
+            CHANNEL_AI_COACH,
+            "AI Health Coach",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Personalized health, sleep & food suggestions powered by your synced vitals."
+        }
         manager.createNotificationChannel(syncChannel)
         manager.createNotificationChannel(goalChannel)
+        manager.createNotificationChannel(aiCoachChannel)
     }
 
     fun postSyncSummary(
@@ -73,7 +86,9 @@ object QoreNotificationHelper {
             "Archived $recordsSynced new Health Connect entries locally."
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_SYNC)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setLargeIcon(loadNotificationLargeIcon(context))
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("QorePulse sync complete")
             .setContentText(text)
             .setContentIntent(launchAppPendingIntent(context))
@@ -95,7 +110,9 @@ object QoreNotificationHelper {
         ensureChannels(context)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_GOALS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setLargeIcon(loadNotificationLargeIcon(context))
+            .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Daily step goal reached!")
             .setContentText("You reached ${Formatters.formatSteps(steps)} steps (target ${Formatters.formatSteps(goal.toLong())}).")
             .setContentIntent(launchAppPendingIntent(context))
@@ -106,6 +123,45 @@ object QoreNotificationHelper {
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_GOAL, notification)
         }
+    }
+
+    fun postAiCoachBriefing(
+        context: Context,
+        title: String,
+        shortMessage: String,
+        expandedText: String
+    ) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannels(context)
+
+        val cleanTitle = title.ifBlank { "QorePulse AI Coach" }
+        val cleanShort = shortMessage.ifBlank { expandedText }
+        val notification = NotificationCompat.Builder(context, CHANNEL_AI_COACH)
+            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setLargeIcon(loadNotificationLargeIcon(context))
+            .setColor(NOTIFICATION_ACCENT_COLOR)
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanShort)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(cleanTitle)
+                    .bigText(expandedText.ifBlank { cleanShort })
+            )
+            .setContentIntent(launchAppPendingIntent(context))
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_AI_COACH, notification)
+        }
+    }
+
+    private fun loadNotificationLargeIcon(context: Context): Bitmap? {
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_app_logo, opts)
+        }.getOrNull()
     }
 
     private fun launchAppPendingIntent(context: Context): PendingIntent {

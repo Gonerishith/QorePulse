@@ -14,7 +14,9 @@ import com.example.data.model.HealthConnectAvailability
 import com.example.data.model.HeartRate24hData
 import com.example.data.model.HeartRateTrendPoint
 import com.example.data.model.MetricSeriesPoint
+import com.example.data.model.OvernightVitalKind
 import com.example.data.model.RangeMode
+import com.example.data.model.SleepOvernightAnalyzer
 import com.example.data.model.SleepOvernightVitals
 import com.example.data.model.SleepStageBlock
 import com.example.data.model.SleepStageBreakdown
@@ -69,6 +71,12 @@ class HealthRepository(
     fun observeWorkouts(range: DateRangeBounds, source: String?): Flow<List<WorkoutSessionEntity>> =
         dao.observeWorkouts(range.start.toString(), range.end.toString(), source)
 
+    suspend fun saveTrackedWorkout(entity: WorkoutSessionEntity) {
+        withContext(Dispatchers.IO) {
+            dao.upsertWorkouts(listOf(entity))
+        }
+    }
+
     fun observeSleepSummaries(range: DateRangeBounds, source: String?): Flow<List<SleepSummary>> =
         dao.observeSleepSessions(range.start.toString(), range.end.toString(), source)
             .map { sessions ->
@@ -81,6 +89,13 @@ class HealthRepository(
 
     fun observeVitals(range: DateRangeBounds, source: String?): Flow<List<VitalSampleEntity>> =
         dao.observeVitals(range.start.toString(), range.end.toString(), source)
+
+    fun observeVitalsByType(
+        metricType: VitalType,
+        range: DateRangeBounds,
+        source: String?
+    ): Flow<List<VitalSampleEntity>> =
+        dao.observeVitalsByType(metricType.name, range.start.toString(), range.end.toString(), source)
 
     suspend fun getActivitiesSnapshot(range: DateRangeBounds, source: String?): List<DailyActivityEntity> =
         withContext(Dispatchers.IO) {
@@ -600,6 +615,38 @@ class HealthRepository(
             val skinDeltaValues = skinDeltaSamples.map { it.value }
             val respValues = respSamples.map { it.value }
 
+            // Strictly sleeping-window graphs & details (never mix daytime RHR fallback into sleeping curves)
+            val hrSeries = SleepOvernightAnalyzer.buildSeries(
+                kind = OvernightVitalKind.HEART_RATE,
+                samples = hrSamples,
+                sessionStartMillis = session.startEpochMillis,
+                sessionEndMillis = session.endEpochMillis,
+                stages = session.stages
+            )
+            val hrvSeries = SleepOvernightAnalyzer.buildSeries(
+                kind = OvernightVitalKind.HRV,
+                samples = hrvSamples,
+                sessionStartMillis = session.startEpochMillis,
+                sessionEndMillis = session.endEpochMillis,
+                stages = session.stages
+            )
+            val spo2Series = SleepOvernightAnalyzer.buildSeries(
+                kind = OvernightVitalKind.SPO2,
+                samples = spo2Samples,
+                sessionStartMillis = session.startEpochMillis,
+                sessionEndMillis = session.endEpochMillis,
+                stages = session.stages
+            )
+            val useBodyTemp = bodyTempSamples.isNotEmpty()
+            val tempSeries = SleepOvernightAnalyzer.buildSeries(
+                kind = OvernightVitalKind.TEMPERATURE,
+                samples = if (useBodyTemp) bodyTempSamples else skinDeltaSamples,
+                sessionStartMillis = session.startEpochMillis,
+                sessionEndMillis = session.endEpochMillis,
+                stages = session.stages,
+                isTemperatureDelta = !useBodyTemp && skinDeltaSamples.isNotEmpty()
+            )
+
             val overnight = SleepOvernightVitals(
                 avgHeartRateBpm = if (hrValues.isNotEmpty()) hrValues.average() else null,
                 minHeartRateBpm = hrValues.minOrNull(),
@@ -609,7 +656,11 @@ class HealthRepository(
                 avgHrvMs = if (hrvValues.isNotEmpty()) hrvValues.average() else null,
                 avgBodyTempCelsius = if (bodyTempValues.isNotEmpty()) bodyTempValues.average() else null,
                 avgSkinTempDeltaCelsius = if (skinDeltaValues.isNotEmpty()) skinDeltaValues.average() else null,
-                avgRespiratoryRateBrpm = if (respValues.isNotEmpty()) respValues.average() else null
+                avgRespiratoryRateBrpm = if (respValues.isNotEmpty()) respValues.average() else null,
+                heartRateSeries = hrSeries,
+                hrvSeries = hrvSeries,
+                spo2Series = spo2Series,
+                temperatureSeries = tempSeries
             )
 
             val score = computeSleepScore(

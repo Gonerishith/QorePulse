@@ -42,12 +42,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -56,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.data.ble.BleConnectionStatus
 import com.example.data.ble.BleUiState
@@ -66,9 +70,13 @@ import com.example.data.model.HeroTimePeriod
 import com.example.data.model.ProfileAnalyzer
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.UnitSystem
+import com.example.data.model.VitalDetailMetric
+import com.example.data.ai.AiCoachStatus
+import com.example.data.ai.AiCoachUiState
 import com.example.data.prefs.UserProfile
 import com.example.data.repository.ArchiveStats
 import com.example.ui.HomeUiState
+import com.example.ui.components.AiCoachBottomCard
 import com.example.ui.components.AuroraActionBanner
 import com.example.ui.components.FrostedAmbientBackdrop
 import com.example.ui.components.FrostedGlass
@@ -76,7 +84,6 @@ import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.MetricPillCard
 import com.example.ui.components.SegmentedSpectrumRing
 import com.example.ui.components.SpectrumBarChartCard
-import com.example.ui.components.SpotlightArchiveCard
 import com.example.ui.components.StaggeredMetricEntrance
 import com.example.ui.components.frostedGlassFill
 import com.example.ui.components.rememberQoreHaptics
@@ -112,10 +119,16 @@ fun HomeScreen(
     unitSystem: UnitSystem,
     selectedSource: String?,
     bleState: BleUiState = BleUiState(),
+    aiCoachState: AiCoachUiState = AiCoachUiState(),
     onRequestPermissions: () -> Unit,
     onEditProfile: () -> Unit,
     onOpenBlePairing: () -> Unit = {},
-    onNavigate: (AppTab) -> Unit
+    onRefreshAiCoach: () -> Unit = {},
+    onAskAiCoach: (question: String, promptLabel: String?) -> Unit = { _, _ -> },
+    onClearAiCoachReply: () -> Unit = {},
+    onExpandAiCoach: () -> Unit = {},
+    onNavigate: (AppTab) -> Unit,
+    onOpenVitalDetail: (VitalDetailMetric) -> Unit = { onNavigate(AppTab.VITALS) }
 ) {
     val c = QoreTheme.colors
     val haptics = rememberQoreHaptics()
@@ -181,11 +194,20 @@ fun HomeScreen(
                         label = "hero_time_backdrop",
                         modifier = Modifier.matchParentSize()
                     ) { drawableRes ->
+                        val context = LocalContext.current
+                        val heroRequest = remember(drawableRes) {
+                            ImageRequest.Builder(context)
+                                .data(drawableRes)
+                                .size(720, 720)
+                                .precision(Precision.INEXACT)
+                                .crossfade(false)
+                                .build()
+                        }
                         val previewPainter = if (LocalInspectionMode.current) {
                             painterResource(drawableRes)
                         } else null
                         AsyncImage(
-                            model = drawableRes,
+                            model = heroRequest,
                             contentDescription = heroPeriod.contentDescription,
                             placeholder = previewPainter,
                             error = previewPainter,
@@ -288,36 +310,37 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                color = HeroGlassPill,
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, HeroGlassBorder),
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .padding(end = 14.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .testTag("hero_status_pill")
-                                    .clickable {
-                                        haptics.tick()
-                                        if (isConnected) onNavigate(AppTab.DEVICES) else onRequestPermissions()
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (isConnected) {
+                                Surface(
+                                    color = HeroGlassPill,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, HeroGlassBorder),
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .padding(end = 14.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .testTag("hero_status_pill")
+                                        .clickable {
+                                            haptics.tick()
+                                            onNavigate(AppTab.DEVICES)
+                                        }
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(statusDotColor)
-                                    )
-                                    Spacer(modifier = Modifier.width(7.dp))
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                        color = Color.White,
-                                        maxLines = 1,
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(statusDotColor)
+                                        )
+                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Text(
+                                            text = statusText,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                            color = Color.White,
+                                            maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Spacer(modifier = Modifier.width(2.dp))
@@ -327,7 +350,10 @@ fun HomeScreen(
                                         tint = Color.White.copy(alpha = 0.9f),
                                         modifier = Modifier.size(16.dp)
                                     )
+                                    }
                                 }
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                             SegmentedSpectrumRing(
                                 progress = stepsProgress,
@@ -371,7 +397,7 @@ fun HomeScreen(
                                 HeroQuickPill(
                                     value = homeState.latestRestingHr?.let { "${it.toInt()} bpm" } ?: Formatters.UNAVAILABLE,
                                     label = if (homeState.isRestingHrFromSleep) "Sleep HR" else "Resting HR",
-                                    onClick = { onNavigate(AppTab.VITALS) },
+                                    onClick = { onOpenVitalDetail(VitalDetailMetric.RESTING_HR) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("hero_pill_rest_hr")
@@ -441,16 +467,6 @@ fun HomeScreen(
                             .padding(start = 16.dp, end = 16.dp, top = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (!isConnected) {
-                            AuroraActionBanner(
-                                icon = Icons.Rounded.HealthAndSafety,
-                                message = "Grant read access to analyze your real Pebble Qore 2 data.",
-                                actionLabel = "Connect",
-                                onAction = onRequestPermissions,
-                                actionTestTag = "home_banner_connect_btn"
-                            )
-                        }
-
                         // Today's Vitals & Energy Frozen Glass Panel containing 2x2 frosted tiles
                         FrostedGlassSurface(
                             shape = RoundedCornerShape(28.dp),
@@ -486,7 +502,7 @@ fun HomeScreen(
                                             glowColor = AccentHrv,
                                             secondaryGlowColor = SpectrumCyan,
                                             modifier = Modifier.fillMaxWidth(),
-                                            onClick = { onNavigate(AppTab.VITALS) }
+                                            onClick = { onOpenVitalDetail(VitalDetailMetric.HRV_RMSSD) }
                                         )
                                     }
                                     StaggeredMetricEntrance(index = 5, modifier = Modifier.weight(1f)) {
@@ -499,7 +515,7 @@ fun HomeScreen(
                                             glowColor = AccentSpO2,
                                             secondaryGlowColor = SpectrumEmerald,
                                             modifier = Modifier.fillMaxWidth(),
-                                            onClick = { onNavigate(AppTab.VITALS) }
+                                            onClick = { onOpenVitalDetail(VitalDetailMetric.SPO2) }
                                         )
                                     }
                                 }
@@ -521,7 +537,7 @@ fun HomeScreen(
                                             glowColor = AccentAmber,
                                             secondaryGlowColor = AccentHeart,
                                             modifier = Modifier.fillMaxWidth(),
-                                            onClick = { onNavigate(AppTab.VITALS) }
+                                            onClick = { onOpenVitalDetail(VitalDetailMetric.TEMPERATURE) }
                                         )
                                     }
                                     StaggeredMetricEntrance(index = 7, modifier = Modifier.weight(1f)) {
@@ -542,25 +558,33 @@ fun HomeScreen(
                         }
 
                         // Last 7 days steps chart
+                        val shortDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
                         SpectrumBarChartCard(
                             title = "Last 7 days · Steps",
                             headlineValue = Formatters.formatSteps(homeState.todayActivity.steps),
                             points = homeState.weekStepsSeries,
-                            valueFormatter = { v -> if (v >= 1000) String.format(Locale.getDefault(), "%.1fk", v / 1000) else "${v.toInt()}" },
+                            valueFormatter = { v -> Formatters.formatSteps(v.toLong()) },
+                            headlineFormatter = { v -> Formatters.formatSteps(v.toLong()) },
+                            subtitleFormatter = { pt ->
+                                val dayLabel = when (pt.date) {
+                                    homeState.today -> "Today"
+                                    homeState.today.minusDays(1) -> "Yesterday"
+                                    null -> pt.subLabel
+                                    else -> "${pt.subLabel}, ${pt.date.format(shortDateFmt)}"
+                                }
+                                "$dayLabel: ${Formatters.formatSteps(pt.value?.toLong())} steps"
+                            },
                             emptyHint = "Sync Pebble Qore 2 via Health Connect to plot steps"
                         )
 
-                        // High-contrast smoked Frozen Glass card showing real personalized analysis
-                        val totalArchived = archiveStats.activityDaysCount +
-                            archiveStats.sleepSessionsCount + archiveStats.vitalSamplesCount
-                        SpotlightArchiveCard(
-                            title = "Personal Analysis",
-                            subtitle = "Age ${profile.age} · BMI ${String.format(Locale.getDefault(), "%.1f", profileMetrics.bmi)} · $totalArchived archived",
-                            bodyText = analysisSummary,
-                            chips = listOf(
-                                "Edit profile" to onEditProfile,
-                                "Settings" to { onNavigate(AppTab.DEVICES) }
-                            )
+                        // Smoked-glass AI Coach bottom card with glowing orb, quick chips & live input
+                        AiCoachBottomCard(
+                            coachState = aiCoachState,
+                            fallbackSummary = analysisSummary,
+                            onRefreshCoach = onRefreshAiCoach,
+                            onAskCoach = onAskAiCoach,
+                            onClearReply = onClearAiCoachReply,
+                            onExpandFullScreen = onExpandAiCoach
                         )
                     }
                 }

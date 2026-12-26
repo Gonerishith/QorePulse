@@ -323,7 +323,6 @@ fun HeartRate24hChartCard(
                                     1.dp,
                                     AccentHeart.copy(alpha = 0.55f)
                                 ),
-                                shadowElevation = 8.dp,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable { selectedIndex = -1 }
@@ -677,25 +676,32 @@ fun HeartRate24hChartCard(
                                         fillPath.lineTo(coords.last().x, bottomY)
                                         fillPath.close()
 
-                                        // Soft glowing halo stroke underneath primary line
+                                        // Rich area gradient + multi-pass soft outer pulse glow
                                         drawPath(
                                             path = fillPath,
                                             brush = fillBrush
                                         )
-                                        drawPath(
-                                            path = linePath,
-                                            color = AccentHeart.copy(alpha = if (c.isDark) 0.28f else 0.16f),
-                                            style = Stroke(
-                                                width = 7.dp.toPx(),
-                                                cap = StrokeCap.Round,
-                                                join = StrokeJoin.Round
+                                        val glowBoost = if (c.isDark) 1.25f else 1f
+                                        listOf(
+                                            14.dp.toPx() to 0.08f,
+                                            8.5.dp.toPx() to 0.15f,
+                                            4.8.dp.toPx() to 0.25f
+                                        ).forEach { (glowW, glowAlpha) ->
+                                            drawPath(
+                                                path = linePath,
+                                                color = AccentHeart.copy(alpha = (glowAlpha * glowBoost).coerceAtMost(0.42f)),
+                                                style = Stroke(
+                                                    width = glowW,
+                                                    cap = StrokeCap.Round,
+                                                    join = StrokeJoin.Round
+                                                )
                                             )
-                                        )
+                                        }
                                         drawPath(
                                             path = linePath,
                                             brush = strokeBrush,
                                             style = Stroke(
-                                                width = 2.6.dp.toPx(),
+                                                width = 2.8.dp.toPx(),
                                                 cap = StrokeCap.Round,
                                                 join = StrokeJoin.Round
                                             )
@@ -703,18 +709,43 @@ fun HeartRate24hChartCard(
                                     }
                                 }
 
-                                // Highlight min & max points subtly when no active selection hides them
-                                if (selectedPoint == null && points.size >= 3) {
-                                    val minPt = points.minByOrNull { it.avgBpm }
-                                    val maxPt = points.maxByOrNull { it.avgBpm }
-                                    if (minPt != null && maxPt != null && maxPt != minPt) {
-                                        val minOffset = Offset(xForHour(minPt.hourFraction), yForBpm(minPt.avgBpm))
-                                        val maxOffset = Offset(xForHour(maxPt.hourFraction), yForBpm(maxPt.avgBpm))
-                                        drawCircle(color = AccentSteps, radius = 4.dp.toPx(), center = minOffset)
-                                        drawCircle(color = c.card, radius = 2.dp.toPx(), center = minOffset)
-                                        drawCircle(color = SpectrumAmber, radius = 4.dp.toPx(), center = maxOffset)
-                                        drawCircle(color = c.card, radius = 2.dp.toPx(), center = maxOffset)
+                                // Highlight min & max subtly and latest point with a luminous hollow ring
+                                if (selectedPoint == null && points.isNotEmpty()) {
+                                    if (points.size >= 3) {
+                                        val minPt = points.minByOrNull { it.avgBpm }
+                                        val maxPt = points.maxByOrNull { it.avgBpm }
+                                        if (minPt != null && maxPt != null && maxPt != minPt) {
+                                            val minOffset = Offset(xForHour(minPt.hourFraction), yForBpm(minPt.avgBpm))
+                                            val maxOffset = Offset(xForHour(maxPt.hourFraction), yForBpm(maxPt.avgBpm))
+                                            drawCircle(color = c.card, radius = 4.6.dp.toPx(), center = minOffset)
+                                            drawCircle(color = AccentSteps, radius = 3.2.dp.toPx(), center = minOffset)
+                                            drawCircle(color = c.card, radius = 4.6.dp.toPx(), center = maxOffset)
+                                            drawCircle(color = SpectrumAmber, radius = 3.2.dp.toPx(), center = maxOffset)
+                                        }
                                     }
+                                    val latestPt = points.last()
+                                    val latestOffset = Offset(xForHour(latestPt.hourFraction), yForBpm(latestPt.avgBpm))
+                                    drawCircle(
+                                        color = AccentHeart.copy(alpha = if (c.isDark) 0.20f else 0.14f),
+                                        radius = 12.dp.toPx(),
+                                        center = latestOffset
+                                    )
+                                    drawCircle(
+                                        color = AccentHeart.copy(alpha = if (c.isDark) 0.34f else 0.24f),
+                                        radius = 8.dp.toPx(),
+                                        center = latestOffset
+                                    )
+                                    drawCircle(
+                                        color = if (c.isDark) c.card else Color.White,
+                                        radius = 5.4.dp.toPx(),
+                                        center = latestOffset
+                                    )
+                                    drawCircle(
+                                        color = AccentHeart,
+                                        radius = 5.4.dp.toPx(),
+                                        center = latestOffset,
+                                        style = Stroke(width = 2.6.dp.toPx())
+                                    )
                                 }
                             }
 

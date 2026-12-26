@@ -10,10 +10,12 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.AppTab
 import com.example.data.model.Formatters
+import com.example.data.model.UnitSystem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 object QoreWidgetUpdater {
 
@@ -37,34 +39,37 @@ object QoreWidgetUpdater {
 
         val stepsIds = manager.getAppWidgetIds(ComponentName(appContext, StepsWidgetProvider::class.java))
         if (stepsIds.isNotEmpty()) {
-            val views = buildStepsRemoteViews(appContext, snapshot)
-            manager.updateAppWidget(stepsIds, views)
+            manager.updateAppWidget(stepsIds, buildStepsRemoteViews(appContext, snapshot))
         }
 
         val summaryIds = manager.getAppWidgetIds(ComponentName(appContext, DailySummaryWidgetProvider::class.java))
         if (summaryIds.isNotEmpty()) {
-            val views = buildDailySummaryRemoteViews(appContext, snapshot)
-            manager.updateAppWidget(summaryIds, views)
+            manager.updateAppWidget(summaryIds, buildDailySummaryRemoteViews(appContext, snapshot))
         }
 
         val compactIds = manager.getAppWidgetIds(ComponentName(appContext, SleepVitalsWidgetProvider::class.java))
         if (compactIds.isNotEmpty()) {
-            val views = buildSleepVitalsRemoteViews(appContext, snapshot)
-            manager.updateAppWidget(compactIds, views)
+            manager.updateAppWidget(compactIds, buildSleepVitalsRemoteViews(appContext, snapshot))
+        }
+
+        val sleepScoreIds = manager.getAppWidgetIds(ComponentName(appContext, SleepScoreWidgetProvider::class.java))
+        if (sleepScoreIds.isNotEmpty()) {
+            manager.updateAppWidget(sleepScoreIds, buildSleepScoreRemoteViews(appContext, snapshot))
+        }
+
+        val hrIds = manager.getAppWidgetIds(ComponentName(appContext, HeartRateWidgetProvider::class.java))
+        if (hrIds.isNotEmpty()) {
+            manager.updateAppWidget(hrIds, buildHeartRateRemoteViews(appContext, snapshot))
         }
     }
 
+    /**
+     * Walk / Steps Liquid Glass card with diagonal-striped progress bar & glowing HR sparkline.
+     */
     fun buildStepsRemoteViews(context: Context, snapshot: QoreWidgetSnapshot): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_steps_goal)
-        views.setTextViewText(R.id.widget_steps_value, snapshot.stepsText)
-        views.setTextViewText(R.id.widget_steps_goal, snapshot.stepGoalText)
-        views.setTextViewText(R.id.widget_steps_badge, snapshot.stepGoalBadgeText)
-        views.setProgressBar(R.id.widget_steps_progress, 100, snapshot.stepProgressPercent, false)
-        views.setTextViewText(R.id.widget_steps_kcal, snapshot.activeCaloriesText)
-        views.setTextViewText(
-            R.id.widget_steps_distance,
-            if (snapshot.hasAnyData) snapshot.distanceText else snapshot.syncStatusText
-        )
+        val bmp = QoreWidgetGlassRenderer.renderWalkStepsWidget(snapshot)
+        views.setImageViewBitmap(R.id.widget_steps_canvas, bmp)
 
         views.setOnClickPendingIntent(
             R.id.widget_steps_root,
@@ -77,61 +82,112 @@ object QoreWidgetUpdater {
         return views
     }
 
+    /**
+     * 2x2 Liquid Glass Mini-Bento Grid (Calories Ring, SpO2/Steps Ring, Sleep 7-Bar, Weight/HRV Curve).
+     */
     fun buildDailySummaryRemoteViews(context: Context, snapshot: QoreWidgetSnapshot): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_daily_summary)
-        views.setTextViewText(R.id.widget_summary_sync_status, "· ${snapshot.syncStatusText}")
-        views.setTextViewText(R.id.widget_summary_steps_val, snapshot.stepsText)
-        views.setTextViewText(R.id.widget_summary_steps_sub, snapshot.stepGoalBadgeText)
-        views.setTextViewText(R.id.widget_summary_sleep_val, snapshot.sleepDurationText)
-        views.setTextViewText(R.id.widget_summary_sleep_sub, snapshot.sleepSubText)
-        views.setTextViewText(R.id.widget_summary_heart_label, snapshot.heartLabel)
-        views.setTextViewText(R.id.widget_summary_heart_val, snapshot.heartValueText)
-        views.setTextViewText(
-            R.id.widget_summary_kcal_sub,
-            if (snapshot.activeCaloriesText != Formatters.UNAVAILABLE) {
-                "${snapshot.activeCaloriesText} active"
-            } else {
-                "Active kcal ${Formatters.UNAVAILABLE}"
-            }
+
+        // Tile 1: Active Calories Ring (vs 500 kcal active target)
+        val calVal = snapshot.activeCaloriesKcal
+        val calBmp = QoreWidgetGlassRenderer.renderBentoRingTile(
+            title = "Calories",
+            valueText = calVal?.let { Formatters.formatInt(it) } ?: Formatters.UNAVAILABLE,
+            unitText = "kcal",
+            progress = ((calVal ?: 0.0) / 500.0).toFloat().coerceIn(0f, 1f),
+            accentColor = 0xFFFF6B4A.toInt(),
+            isDark = snapshot.isDark,
+            iconKind = "flame"
         )
-        views.setTextViewText(R.id.widget_summary_recovery_label, snapshot.recoverySubText)
-        views.setTextViewText(R.id.widget_summary_recovery_val, snapshot.recoveryValueText)
-        views.setTextViewText(
-            R.id.widget_summary_distance_sub,
-            if (snapshot.distanceText != Formatters.UNAVAILABLE) {
-                snapshot.distanceText
+        views.setImageViewBitmap(R.id.widget_summary_tile_calories, calBmp)
+        views.setOnClickPendingIntent(
+            R.id.widget_summary_tile_calories,
+            openTabPendingIntent(context, AppTab.ACTIVITY, requestCode = 103)
+        )
+
+        // Tile 2: SpO2 Ring (falls back honestly to Steps goal % if no SpO2 synced yet)
+        val spo2 = snapshot.spo2Percent
+        val spo2Bmp = if (spo2 != null) {
+            QoreWidgetGlassRenderer.renderBentoRingTile(
+                title = "SpO₂",
+                valueText = "${spo2.roundToInt()}",
+                unitText = "% sat",
+                progress = (spo2 / 100.0).toFloat().coerceIn(0f, 1f),
+                accentColor = 0xFF0EA5C6.toInt(),
+                isDark = snapshot.isDark,
+                iconKind = "drop"
+            )
+        } else {
+            QoreWidgetGlassRenderer.renderBentoRingTile(
+                title = "Steps",
+                valueText = snapshot.stepsText,
+                unitText = "${snapshot.stepProgressPercent}% goal",
+                progress = (snapshot.stepProgressPercent / 100f).coerceIn(0f, 1f),
+                accentColor = 0xFF0284C7.toInt(),
+                isDark = snapshot.isDark,
+                iconKind = "drop"
+            )
+        }
+        views.setImageViewBitmap(R.id.widget_summary_tile_spo2, spo2Bmp)
+        views.setOnClickPendingIntent(
+            R.id.widget_summary_tile_spo2,
+            openTabPendingIntent(context, if (spo2 != null) AppTab.VITALS else AppTab.ACTIVITY, requestCode = 106)
+        )
+
+        // Tile 3: Sleep Duration + 7-night vertical mini bar chart
+        val sleepBmp = QoreWidgetGlassRenderer.renderBentoSleepBarsTile(
+            durationHoursText = snapshot.sleepHoursCompactText,
+            weekMinutes = snapshot.weekSleepBarMinutes,
+            isDark = snapshot.isDark
+        )
+        views.setImageViewBitmap(R.id.widget_summary_tile_sleep, sleepBmp)
+        views.setOnClickPendingIntent(
+            R.id.widget_summary_tile_sleep,
+            openTabPendingIntent(context, AppTab.SLEEP, requestCode = 104)
+        )
+
+        // Tile 4: Weight + trend curve (honestly falls back to HRV trend if no weight readings logged)
+        val trendBmp = if (snapshot.weightKg != null) {
+            val wVal = if (snapshot.unitSystem == UnitSystem.IMPERIAL) {
+                snapshot.weightKg * 2.2046226
             } else {
-                "Distance ${Formatters.UNAVAILABLE}"
+                snapshot.weightKg
             }
+            val wUnit = if (snapshot.unitSystem == UnitSystem.IMPERIAL) "lb" else "kg"
+            QoreWidgetGlassRenderer.renderBentoTrendTile(
+                title = "Weight",
+                valueText = Formatters.formatDecimal(wVal, 1),
+                unitText = wUnit,
+                values = snapshot.weightTrendValues,
+                accentColor = 0xFF10B981.toInt(),
+                isDark = snapshot.isDark
+            )
+        } else {
+            QoreWidgetGlassRenderer.renderBentoTrendTile(
+                title = "HRV",
+                valueText = snapshot.hrvMs?.let { Formatters.formatInt(it) } ?: Formatters.UNAVAILABLE,
+                unitText = "ms",
+                values = snapshot.hrvTrendValues,
+                accentColor = 0xFF0D9488.toInt(),
+                isDark = snapshot.isDark
+            )
+        }
+        views.setImageViewBitmap(R.id.widget_summary_tile_trend, trendBmp)
+        views.setOnClickPendingIntent(
+            R.id.widget_summary_tile_trend,
+            openTabPendingIntent(context, AppTab.VITALS, requestCode = 105)
         )
 
         views.setOnClickPendingIntent(
             R.id.widget_summary_root,
             openTabPendingIntent(context, AppTab.HOME, requestCode = 102)
         )
-        views.setOnClickPendingIntent(
-            R.id.widget_summary_tile_steps,
-            openTabPendingIntent(context, AppTab.ACTIVITY, requestCode = 103)
-        )
-        views.setOnClickPendingIntent(
-            R.id.widget_summary_tile_sleep,
-            openTabPendingIntent(context, AppTab.SLEEP, requestCode = 104)
-        )
-        views.setOnClickPendingIntent(
-            R.id.widget_summary_tile_heart,
-            openTabPendingIntent(context, AppTab.VITALS, requestCode = 105)
-        )
-        views.setOnClickPendingIntent(
-            R.id.widget_summary_tile_recovery,
-            openTabPendingIntent(context, AppTab.VITALS, requestCode = 106)
-        )
-        views.setOnClickPendingIntent(
-            R.id.widget_summary_sync_btn,
-            syncBroadcastPendingIntent(context, requestCode = 202)
-        )
         return views
     }
 
+    /**
+     * Compact 4x1 Frozen Glass pill bar showing latest sleep + heart/recovery vitals.
+     */
     fun buildSleepVitalsRemoteViews(context: Context, snapshot: QoreWidgetSnapshot): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_sleep_vitals)
         views.setTextViewText(R.id.widget_compact_sleep_val, snapshot.sleepDurationText)
@@ -174,6 +230,52 @@ object QoreWidgetUpdater {
         views.setOnClickPendingIntent(
             R.id.widget_compact_sync_btn,
             syncBroadcastPendingIntent(context, requestCode = 203)
+        )
+        return views
+    }
+
+    /**
+     * Liquid Glass Semicircle Sleep Score Gauge Widget (4x3 resizable).
+     */
+    fun buildSleepScoreRemoteViews(context: Context, snapshot: QoreWidgetSnapshot): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_sleep_score)
+        val bmp = QoreWidgetGlassRenderer.renderSleepScoreHero(snapshot)
+        views.setImageViewBitmap(R.id.widget_sleep_score_canvas, bmp)
+
+        views.setOnClickPendingIntent(
+            R.id.widget_sleep_score_root,
+            openTabPendingIntent(context, AppTab.SLEEP, requestCode = 110)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_sleep_score_nav_sleep,
+            openTabPendingIntent(context, AppTab.SLEEP, requestCode = 111)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_sleep_score_nav_vitals,
+            openTabPendingIntent(context, AppTab.VITALS, requestCode = 112)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_sleep_score_nav_activity,
+            openTabPendingIntent(context, AppTab.ACTIVITY, requestCode = 113)
+        )
+        views.setOnClickPendingIntent(
+            R.id.widget_sleep_score_sync_btn,
+            syncBroadcastPendingIntent(context, requestCode = 204)
+        )
+        return views
+    }
+
+    /**
+     * Split-Glass Heart Rate Hero Widget (2x2 resizable).
+     */
+    fun buildHeartRateRemoteViews(context: Context, snapshot: QoreWidgetSnapshot): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.widget_heart_rate)
+        val bmp = QoreWidgetGlassRenderer.renderHeartRateSplitWidget(snapshot)
+        views.setImageViewBitmap(R.id.widget_hr_canvas, bmp)
+
+        views.setOnClickPendingIntent(
+            R.id.widget_hr_root,
+            openTabPendingIntent(context, AppTab.VITALS, requestCode = 114)
         )
         return views
     }

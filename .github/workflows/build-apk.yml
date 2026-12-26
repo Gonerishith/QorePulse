@@ -1,23 +1,50 @@
-name: Build Debug APK and Publish Release
+name: Build Signed Release APK and Publish OTA Update
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Release notes shown in the QorePulse update dialog'
+        required: false
+        default: ''
+      mandatory:
+        description: 'Mark this update as mandatory'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  UPDATES_REPO: Gonerishith/QorePulse-Updates
+  EXPECTED_APPLICATION_ID: com.aistudio.qorepulse.krmvtz
 
 jobs:
-  build-debug-apk:
+  build-and-publish-ota:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout source repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Validate required signing secrets
+        env:
+          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          if [ "${HAS_KEYSTORE}" != "true" ] || [ "${HAS_STORE_PASS}" != "true" ] || [ "${HAS_KEY_PASS}" != "true" ]; then
+            echo "::error::Missing required signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Refusing to generate a temporary keystore for production OTA releases."
+            exit 1
+          fi
+          echo "All required release signing secrets are present."
 
       - name: Set up Temurin Java 17
         uses: actions/setup-java@v4
@@ -25,228 +52,282 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify Java environment
-        run: |
-          set -euo pipefail
-          echo "JAVA_HOME=${JAVA_HOME:-<unset>}"
-          java -version
-
-          JAVA_VER_RAW=$(java -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')
-          if [ -z "${JAVA_VER_RAW}" ]; then
-            echo "::error::Failed to detect active Java version."
-            exit 1
-          fi
-
-          if [[ "${JAVA_VER_RAW}" == 1.* ]]; then
-            JAVA_MAJOR=$(printf '%s' "${JAVA_VER_RAW}" | cut -d. -f2)
-          else
-            JAVA_MAJOR=$(printf '%s' "${JAVA_VER_RAW}" | cut -d. -f1 | sed 's/[^0-9].*//')
-          fi
-
-          if ! [[ "${JAVA_MAJOR}" =~ ^[0-9]+$ ]]; then
-            echo "::error::Could not determine Java major version from '${JAVA_VER_RAW}'."
-            exit 1
-          fi
-
-          echo "Detected Java major version: ${JAVA_MAJOR}"
-          if [ "${JAVA_MAJOR}" -lt 17 ]; then
-            echo "::error::Java 17 or newer is required, but detected Java ${JAVA_MAJOR} (${JAVA_VER_RAW})."
-            exit 1
-          fi
-
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: Create temporary debug keystore
+      - name: Read app version metadata
+        id: version
         run: |
           set -euo pipefail
-          KEYTOOL_BIN="keytool"
-          if [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/keytool" ]; then
-            KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
-          fi
+          VERSION_CODE=$(grep -E '^\s*versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]//g')
+          VERSION_NAME=$(grep -E '^\s*versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          APP_ID=$(grep -E '^\s*applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
 
-          if [ ! -f "./debug.keystore" ]; then
-            "${KEYTOOL_BIN}" -genkeypair -v \
-              -keystore ./debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -dname "CN=Android Debug,O=Android,C=US" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 >/dev/null 2>&1
-          fi
-
-          if [ ! -f "./debug.keystore" ] || [ ! -s "./debug.keystore" ]; then
-            echo "::error::Temporary debug keystore ./debug.keystore could not be created."
+          if [ -z "${VERSION_CODE}" ] || [ -z "${VERSION_NAME}" ] || [ -z "${APP_ID}" ]; then
+            echo "::error::Could not parse versionCode, versionName, or applicationId from app/build.gradle.kts."
             exit 1
           fi
-          echo "Temporary debug keystore ready."
+          if [ "${APP_ID}" != "${EXPECTED_APPLICATION_ID}" ]; then
+            echo "::error::Unexpected applicationId '${APP_ID}' (expected '${EXPECTED_APPLICATION_ID}')."
+            exit 1
+          fi
 
-      - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace --no-daemon
+          echo "version_code=${VERSION_CODE}" >> "${GITHUB_OUTPUT}"
+          echo "version_name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "application_id=${APP_ID}" >> "${GITHUB_OUTPUT}"
+          echo "Detected ${APP_ID} v${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
-      - name: Verify debug APK
+      - name: Verify monotonic versionCode against public manifest
+        env:
+          NEW_VC: ${{ steps.version.outputs.version_code }}
         run: |
           set -euo pipefail
-          EXPECTED_APK="app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -e "${EXPECTED_APK}" ]; then
-            echo "::error::Expected debug APK not found at ${EXPECTED_APK}"
-            if [ -d "app/build/outputs/apk" ]; then
-              echo "Discovered APK files under app/build/outputs/apk:"
-              find "app/build/outputs/apk" -type f -name "*.apk" -print || true
-            else
-              echo "Directory app/build/outputs/apk does not exist."
+          PREV_JSON=$(curl -fsSL "https://raw.githubusercontent.com/${UPDATES_REPO}/main/latest.json" 2>/dev/null || true)
+          if [ -n "${PREV_JSON}" ]; then
+            PREV_VC=$(printf '%s' "${PREV_JSON}" | jq -r '.versionCode // 0')
+            echo "Current published versionCode: ${PREV_VC}, candidate versionCode: ${NEW_VC}"
+            if [ "${NEW_VC}" -le "${PREV_VC}" ]; then
+              echo "::error::versionCode ${NEW_VC} must be strictly greater than published versionCode ${PREV_VC}. Bump versionCode in app/build.gradle.kts before publishing."
+              exit 1
             fi
-            exit 1
+          else
+            echo "No existing latest.json found on ${UPDATES_REPO} yet; proceeding with initial versionCode ${NEW_VC}."
           fi
 
-          if [ ! -f "${EXPECTED_APK}" ]; then
-            echo "::error::${EXPECTED_APK} is not a regular file."
-            exit 1
-          fi
-
-          if [ ! -s "${EXPECTED_APK}" ]; then
-            echo "::error::${EXPECTED_APK} is empty."
-            exit 1
-          fi
-
-          if [[ "${EXPECTED_APK}" != *.apk ]]; then
-            echo "::error::${EXPECTED_APK} does not have the .apk extension."
-            exit 1
-          fi
-
-          echo "Verified debug APK: ${EXPECTED_APK}"
-
-      - name: Upload debug APK artifact
-        id: upload_artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-      - name: Prepare APK release asset
-        id: prepare_asset
+      - name: Decode permanent release keystore
         env:
-          REPO_FULL: ${{ github.repository }}
-          RUN_NUMBER: ${{ github.run_number }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          EXPECTED_APK="app/build/outputs/apk/debug/app-debug.apk"
-          REPO_NAME="${REPO_FULL##*/}"
-          SAFE_REPO_NAME=$(printf '%s' "${REPO_NAME}" | tr -c 'A-Za-z0-9._-' '-' | sed 's/-\+/-/g; s/^-//; s/-$//')
-          if [ -z "${SAFE_REPO_NAME}" ]; then
-            SAFE_REPO_NAME="android-app"
+          KS_PATH="${RUNNER_TEMP}/qorepulse-upload.jks"
+          printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${KS_PATH}"
+          if [ ! -s "${KS_PATH}" ]; then
+            echo "::error::Decoded release keystore is empty."
+            exit 1
           fi
+          echo "KEYSTORE_PATH=${KS_PATH}" >> "${GITHUB_ENV}"
+          echo "Permanent release keystore decoded to temporary runner path."
 
-          RELEASE_ASSET_DIR=$(mktemp -d "${RUNNER_TEMP}/apk-release-XXXXXX")
-          RELEASE_FILENAME="${SAFE_REPO_NAME}-debug-build-${RUN_NUMBER}.apk"
-          RELEASE_ASSET_PATH="${RELEASE_ASSET_DIR}/${RELEASE_FILENAME}"
+      - name: Build signed release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
 
-          cp "${EXPECTED_APK}" "${RELEASE_ASSET_PATH}"
-
-          if [ ! -f "${RELEASE_ASSET_PATH}" ] || [ ! -s "${RELEASE_ASSET_PATH}" ] || [[ "${RELEASE_ASSET_PATH}" != *.apk ]]; then
-            echo "::error::Prepared release asset validation failed for ${RELEASE_ASSET_PATH}"
+      - name: Verify APK signature, package ID, version, and SHA-256
+        id: verify_apk
+        env:
+          EXPECTED_VC: ${{ steps.version.outputs.version_code }}
+          EXPECTED_VN: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${APK_PATH}" ] || [ ! -s "${APK_PATH}" ]; then
+            echo "::error::Signed release APK not found or empty at ${APK_PATH}."
             exit 1
           fi
 
-          echo "asset_path=${RELEASE_ASSET_PATH}" >> "${GITHUB_OUTPUT}"
-          echo "asset_name=${RELEASE_FILENAME}" >> "${GITHUB_OUTPUT}"
-          echo "Prepared release asset filename: ${RELEASE_FILENAME}"
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n1)
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${APK_PATH}"
 
-      - name: Publish APK to GitHub Releases
-        id: publish_release
-        continue-on-error: true
+          CERT_SHA256=$("${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "${APK_PATH}" \
+            | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF; exit}')
+          if [ -z "${CERT_SHA256}" ]; then
+            echo "::error::Could not extract signing certificate SHA-256 digest."
+            exit 1
+          fi
+
+          BADGING=$("${BUILD_TOOLS_DIR}/aapt2" dump badging "${APK_PATH}")
+          PKG_NAME=$(printf '%s\n' "${BADGING}" | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -n1)
+          APK_VC=$(printf '%s\n' "${BADGING}" | sed -nE "s/.*versionCode='([^']+)'.*/\1/p" | head -n1)
+          APK_VN=$(printf '%s\n' "${BADGING}" | sed -nE "s/.*versionName='([^']+)'.*/\1/p" | head -n1)
+
+          if [ "${PKG_NAME}" != "${EXPECTED_APPLICATION_ID}" ]; then
+            echo "::error::APK package '${PKG_NAME}' does not match '${EXPECTED_APPLICATION_ID}'."
+            exit 1
+          fi
+          if [ "${APK_VC}" != "${EXPECTED_VC}" ]; then
+            echo "::error::APK versionCode '${APK_VC}' does not match '${EXPECTED_VC}'."
+            exit 1
+          fi
+
+          STAGE_DIR=$(mktemp -d "${RUNNER_TEMP}/qorepulse-ota-XXXXXX")
+          ASSET_NAME="QorePulse-v${APK_VN}-b${APK_VC}.apk"
+          STAGED_APK="${STAGE_DIR}/${ASSET_NAME}"
+          cp "${APK_PATH}" "${STAGED_APK}"
+
+          APK_SHA256=$(sha256sum "${STAGED_APK}" | awk '{print tolower($1)}')
+          APK_SIZE=$(stat -c%s "${STAGED_APK}")
+          CHECKSUM_FILE="${STAGE_DIR}/${ASSET_NAME}.sha256"
+          printf '%s  %s\n' "${APK_SHA256}" "${ASSET_NAME}" > "${CHECKSUM_FILE}"
+
+          echo "asset_name=${ASSET_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "staged_apk=${STAGED_APK}" >> "${GITHUB_OUTPUT}"
+          echo "checksum_file=${CHECKSUM_FILE}" >> "${GITHUB_OUTPUT}"
+          echo "apk_sha256=${APK_SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "apk_size=${APK_SIZE}" >> "${GITHUB_OUTPUT}"
+          echo "cert_sha256=${CERT_SHA256}" >> "${GITHUB_OUTPUT}"
+          echo "Verified ${ASSET_NAME} (size=${APK_SIZE} bytes, sha256=${APK_SHA256})"
+
+      - name: Generate latest.json manifest
+        id: manifest
         env:
-          GH_TOKEN: ${{ github.token }}
-          ASSET_PATH: ${{ steps.prepare_asset.outputs.asset_path }}
-          RELEASE_TAG: debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}
-          RELEASE_TITLE: "Debug APK Build #${{ github.run_number }}"
-          RUN_NUMBER: ${{ github.run_number }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          ASSET_NAME: ${{ steps.verify_apk.outputs.asset_name }}
+          APK_SHA256: ${{ steps.verify_apk.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.verify_apk.outputs.apk_size }}
+          INPUT_NOTES: ${{ github.event.inputs.release_notes }}
+          INPUT_MANDATORY: ${{ github.event.inputs.mandatory }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh --version
+          TAG_NAME="v${VERSION_NAME}-b${VERSION_CODE}"
+          DOWNLOAD_URL="https://github.com/${UPDATES_REPO}/releases/download/${TAG_NAME}/${ASSET_NAME}"
+          PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-          if [ -z "${ASSET_PATH:-}" ] || [ ! -f "${ASSET_PATH}" ] || [ ! -s "${ASSET_PATH}" ] || [[ "${ASSET_PATH}" != *.apk ]]; then
-            echo "::error::Release asset is missing or invalid: ${ASSET_PATH:-<empty>}"
+          if [ -n "${INPUT_NOTES}" ]; then
+            NOTES="${INPUT_NOTES}"
+          else
+            NOTES=$(git log -1 --pretty=%B | sed '/^$/d')
+            if [ -z "${NOTES}" ]; then
+              NOTES="Bug fixes and performance improvements."
+            fi
+          fi
+
+          MANDATORY_BOOL="false"
+          if [ "${INPUT_MANDATORY}" = "true" ]; then
+            MANDATORY_BOOL="true"
+          fi
+
+          MANIFEST_PATH="${RUNNER_TEMP}/latest.json"
+          jq -n \
+            --argjson versionCode "${VERSION_CODE}" \
+            --arg versionName "${VERSION_NAME}" \
+            --arg tagName "${TAG_NAME}" \
+            --arg downloadUrl "${DOWNLOAD_URL}" \
+            --arg sha256 "${APK_SHA256}" \
+            --argjson sizeBytes "${APK_SIZE}" \
+            --arg releaseNotes "${NOTES}" \
+            --argjson mandatory "${MANDATORY_BOOL}" \
+            --arg publishedAt "${PUBLISHED_AT}" \
+            '{
+              versionCode: $versionCode,
+              versionName: $versionName,
+              tagName: $tagName,
+              downloadUrl: $downloadUrl,
+              sha256: $sha256,
+              sizeBytes: $sizeBytes,
+              releaseNotes: $releaseNotes,
+              mandatory: $mandatory,
+              publishedAt: $publishedAt
+            }' > "${MANIFEST_PATH}"
+
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "download_url=${DOWNLOAD_URL}" >> "${GITHUB_OUTPUT}"
+          echo "manifest_path=${MANIFEST_PATH}" >> "${GITHUB_OUTPUT}"
+          cat "${MANIFEST_PATH}"
+
+      - name: Upload signed release artifacts (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: qorepulse-release-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}
+          path: |
+            ${{ steps.verify_apk.outputs.staged_apk }}
+            ${{ steps.verify_apk.outputs.checksum_file }}
+            ${{ steps.manifest.outputs.manifest_path }}
+          if-no-files-found: error
+
+      - name: Publish release APK and checksum to public updates repository
+        id: publish_public_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+          TAG_NAME: ${{ steps.manifest.outputs.tag_name }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          STAGED_APK: ${{ steps.verify_apk.outputs.staged_apk }}
+          CHECKSUM_FILE: ${{ steps.verify_apk.outputs.checksum_file }}
+          MANIFEST_PATH: ${{ steps.manifest.outputs.manifest_path }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
+          APK_SHA256: ${{ steps.verify_apk.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::warning::UPDATES_REPO_TOKEN secret is not configured. Signed release APK was built and saved as a workflow artifact, but not published to ${UPDATES_REPO}."
             exit 1
           fi
 
-          NOTES_FILE=$(mktemp "${RUNNER_TEMP}/release-notes-XXXXXX.md")
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          RELEASE_NOTES=$(jq -r '.releaseNotes' "${MANIFEST_PATH}")
           cat <<EOF > "${NOTES_FILE}"
-          This is an automatically generated debug APK.
-          The APK was built by GitHub Actions.
+          ## QorePulse v${VERSION_NAME} (Build ${VERSION_CODE})
 
-          - **GitHub Actions run number:** ${RUN_NUMBER}
-          - **GitHub Actions run attempt:** ${RUN_ATTEMPT}
-          - **Source commit SHA:** ${COMMIT_SHA}
-          - **Intended use:** This APK is intended for testing and is not a Play Store production release.
-          - **Signing:** This APK is signed only with a temporary debug keystore.
+          ${RELEASE_NOTES}
+
+          ---
+          - **Package ID:** \`${EXPECTED_APPLICATION_ID}\`
+          - **APK SHA-256:** \`${APK_SHA256}\`
+          - **Signing Cert SHA-256:** \`${CERT_SHA256}\`
           EOF
 
-          gh release create "${RELEASE_TAG}" "${ASSET_PATH}" \
-            --target "${COMMIT_SHA}" \
-            --title "${RELEASE_TITLE}" \
+          gh release create "${TAG_NAME}" \
+            "${STAGED_APK}" \
+            "${CHECKSUM_FILE}" \
+            "${MANIFEST_PATH}" \
+            --repo "${UPDATES_REPO}" \
+            --title "QorePulse v${VERSION_NAME}" \
             --notes-file "${NOTES_FILE}" \
             --latest
 
-      - name: Report APK download result
+          # Update latest.json on main branch ONLY AFTER release asset upload succeeded
+          EXISTING_SHA=$(gh api "repos/${UPDATES_REPO}/contents/latest.json" --jq '.sha' 2>/dev/null || true)
+          CONTENT_B64=$(base64 -w0 "${MANIFEST_PATH}")
+          PAYLOAD_FILE="${RUNNER_TEMP}/contents-payload.json"
+
+          if [ -n "${EXISTING_SHA}" ]; then
+            jq -n \
+              --arg msg "Update latest.json to ${TAG_NAME}" \
+              --arg content "${CONTENT_B64}" \
+              --arg sha "${EXISTING_SHA}" \
+              '{message: $msg, content: $content, sha: $sha, branch: "main"}' > "${PAYLOAD_FILE}"
+          else
+            jq -n \
+              --arg msg "Publish latest.json for ${TAG_NAME}" \
+              --arg content "${CONTENT_B64}" \
+              '{message: $msg, content: $content, branch: "main"}' > "${PAYLOAD_FILE}"
+          fi
+
+          gh api --method PUT "repos/${UPDATES_REPO}/contents/latest.json" --input "${PAYLOAD_FILE}" >/dev/null
+          echo "Published ${TAG_NAME} and updated latest.json on ${UPDATES_REPO}."
+
+      - name: Securely delete temporary keystore
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/qorepulse-upload.jks" "${RUNNER_TEMP}/contents-payload.json" || true
+
+      - name: Report OTA release summary
         if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
-          UPLOAD_OUTCOME: ${{ steps.upload_artifact.outcome }}
-          PREPARE_OUTCOME: ${{ steps.prepare_asset.outcome }}
-          RELEASE_OUTCOME: ${{ steps.publish_release.outcome }}
-          RELEASE_TAG: debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}
-          ASSET_NAME: ${{ steps.prepare_asset.outputs.asset_name }}
+          PUBLISH_OUTCOME: ${{ steps.publish_public_release.outcome }}
+          TAG_NAME: ${{ steps.manifest.outputs.tag_name }}
+          DOWNLOAD_URL: ${{ steps.manifest.outputs.download_url }}
+          APK_SHA256: ${{ steps.verify_apk.outputs.apk_sha256 }}
+          CERT_SHA256: ${{ steps.verify_apk.outputs.cert_sha256 }}
         run: |
-          set -euo pipefail
-
-          if [ "${RELEASE_OUTCOME}" = "success" ]; then
-            echo "Confirming published GitHub Release..."
-            RELEASE_INFO=$(gh release view "${RELEASE_TAG}" \
-              --json tagName,name,url,assets \
-              --jq '[.tagName, .name, .url, (.assets[0].name // "")] | @tsv')
-            IFS=$'\t' read -r CONFIRMED_TAG CONFIRMED_TITLE RELEASE_URL CONFIRMED_ASSET <<< "${RELEASE_INFO}"
-
-            echo "Release tag: ${CONFIRMED_TAG}"
-            echo "Release title: ${CONFIRMED_TITLE}"
-            echo "Direct GitHub Release URL: ${RELEASE_URL}"
-            echo "APK asset filename: ${CONFIRMED_ASSET:-${ASSET_NAME}}"
-
-            {
-              echo "### Debug APK Build & Release Summary"
-              echo ""
-              echo "- **Release Status:** Published successfully"
-              echo "- **Release Tag:** \`${CONFIRMED_TAG}\`"
-              echo "- **Release Title:** ${CONFIRMED_TITLE}"
-              echo "- **Direct Release URL:** ${RELEASE_URL}"
-              echo "- **APK Asset Filename:** \`${CONFIRMED_ASSET:-${ASSET_NAME}}\`"
-              echo ""
-              echo "You can download the APK directly from the **Assets** section on the GitHub Release page."
-              echo "The normal GitHub Actions artifact (\`app-debug-apk\`) is also available on this workflow run as a backup."
-            } >> "${GITHUB_STEP_SUMMARY}"
-          elif [ "${UPLOAD_OUTCOME}" = "success" ]; then
-            echo "::warning::GitHub Release publishing failed, but the APK build succeeded and the Actions artifact 'app-debug-apk' remains available."
-            {
-              echo "### Debug APK Build Summary"
-              echo ""
-              echo "> **Warning:** GitHub Release publishing failed, so no release URL was created."
-              echo ""
-              echo "- **APK Build:** Succeeded (\`app/build/outputs/apk/debug/app-debug.apk\`)"
-              echo "- **Actions Artifact Backup:** \`app-debug-apk\` remains available under this workflow run's **Artifacts** section."
-            } >> "${GITHUB_STEP_SUMMARY}"
-          else
-            echo "::error::APK build or artifact upload did not complete successfully (upload=${UPLOAD_OUTCOME}, prepare=${PREPARE_OUTCOME}, release=${RELEASE_OUTCOME})."
-            {
-              echo "### Debug APK Build Failed"
-              echo ""
-              echo "The debug APK build or artifact upload did not succeed. Review the earlier step logs for details."
-            } >> "${GITHUB_STEP_SUMMARY}"
-          fi
+          {
+            echo "### QorePulse Production OTA Summary"
+            echo ""
+            echo "- **Version:** \`${TAG_NAME}\`"
+            echo "- **Public Repo:** \`${UPDATES_REPO}\`"
+            echo "- **APK SHA-256:** \`${APK_SHA256}\`"
+            echo "- **Signing Cert SHA-256:** \`${CERT_SHA256}\`"
+            if [ "${PUBLISH_OUTCOME}" = "success" ]; then
+              echo "- **Status:** Published to public updates repo & \`latest.json\` updated"
+              echo "- **Download URL:** ${DOWNLOAD_URL}"
+            else
+              echo "- **Status:** Release APK built and backed up as workflow artifact, but publishing to \`${UPDATES_REPO}\` did not complete (check \`UPDATES_REPO_TOKEN\`)."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"

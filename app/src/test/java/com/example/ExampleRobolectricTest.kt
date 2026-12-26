@@ -74,4 +74,109 @@ class ExampleRobolectricTest {
     assertTrue(installIntent.data.toString().contains(".fileprovider"))
     fakeApk.delete()
   }
+
+  @Test
+  fun `parse OTA latest json manifest validates HTTPS, SHA-256, and versionCode`() {
+    val validSha = "a".repeat(64)
+    val manifestJson = """
+      {
+        "versionCode": 2,
+        "versionName": "1.0.1",
+        "downloadUrl": "https://github.com/Gonerishith/QorePulse-Updates/releases/download/v1.0.1-b2/QorePulse-v1.0.1-b2.apk",
+        "sha256": "$validSha",
+        "releaseNotes": "Bug fixes and improvements",
+        "mandatory": false
+      }
+    """.trimIndent()
+
+    val parsed = GithubUpdateHelper.parseManifestJson(manifestJson, "Gonerishith/QorePulse-Updates")
+    assertNotNull(parsed)
+    assertEquals(2, parsed!!.versionCode)
+    assertEquals("1.0.1", parsed.versionName)
+    assertEquals(validSha, parsed.sha256)
+    assertEquals("QorePulse v1.0.1", parsed.title)
+    assertEquals("manifest", parsed.sourceKind)
+    assertEquals(false, parsed.mandatory)
+
+    // Reject insecure HTTP URL
+    val httpManifest = manifestJson.replace("https://", "http://")
+    assertNull(GithubUpdateHelper.parseManifestJson(httpManifest, "Gonerishith/QorePulse-Updates"))
+
+    // Reject missing or malformed SHA-256
+    val badShaManifest = manifestJson.replace(validSha, "not-a-valid-hash")
+    assertNull(GithubUpdateHelper.parseManifestJson(badShaManifest, "Gonerishith/QorePulse-Updates"))
+
+    // Strict monotonic versionCode check: never downgrade or reinstall same version
+    assertTrue(
+      GithubUpdateHelper.isUpdateAvailable(
+        release = parsed,
+        appLastUpdateTimeMillis = 0L,
+        installedTag = null,
+        skippedTag = null,
+        ignoreSkipped = false,
+        installedVersionCode = 1
+      )
+    )
+    assertEquals(
+      false,
+      GithubUpdateHelper.isUpdateAvailable(
+        release = parsed,
+        appLastUpdateTimeMillis = 0L,
+        installedTag = null,
+        skippedTag = null,
+        ignoreSkipped = true,
+        installedVersionCode = 2
+      )
+    )
+    assertEquals(
+      false,
+      GithubUpdateHelper.isUpdateAvailable(
+        release = parsed,
+        appLastUpdateTimeMillis = 0L,
+        installedTag = null,
+        skippedTag = null,
+        ignoreSkipped = true,
+        installedVersionCode = 5
+      )
+    )
+
+    // Mandatory updates ignore skipped tag
+    val mandatory = parsed.copy(mandatory = true)
+    assertTrue(
+      GithubUpdateHelper.isUpdateAvailable(
+        release = mandatory,
+        appLastUpdateTimeMillis = 0L,
+        installedTag = null,
+        skippedTag = mandatory.tagName,
+        ignoreSkipped = false,
+        installedVersionCode = 1
+      )
+    )
+  }
+
+  @Test
+  fun `verifyDownloadedApk rejects mismatched SHA-256 and deletes file`() = kotlinx.coroutines.test.runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val repo = GithubUpdateRepository(context)
+    val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+    val apkFile = File(updatesDir, "tampered.apk").apply { writeText("corrupted payload") }
+
+    val actualSha = GithubUpdateHelper.computeSha256Hex(apkFile)
+    assertTrue(GithubUpdateHelper.verifySha256(actualSha, actualSha.uppercase()))
+    assertEquals(false, GithubUpdateHelper.verifySha256(actualSha, "0".repeat(64)))
+
+    val result = repo.verifyDownloadedApk(
+      apkFile = apkFile,
+      expectedSha256 = "0".repeat(64),
+      expectedMinVersionCode = 2
+    )
+    assertTrue(result is com.example.data.update.ApkVerificationResult.Invalid)
+    assertEquals(false, apkFile.exists())
+
+    val msg = com.example.data.update.UpdateInstallReceiver.mapInstallFailureMessage(
+      android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT,
+      null
+    )
+    assertTrue(msg.contains("signature") || msg.contains("version"))
+  }
 }

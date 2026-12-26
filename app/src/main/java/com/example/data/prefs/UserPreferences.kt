@@ -68,8 +68,12 @@ data class AppPreferences(
     val notificationsEnabled: Boolean = false,
     val notifyGoalReached: Boolean = true,
     val notifyBackgroundSync: Boolean = true,
+    val notifyAiCoach: Boolean = true,
     val lastStepGoalNotifiedDateIso: String? = null,
-    val githubRepoSlug: String = "",
+    val aiCoachBriefingJson: String? = null,
+    val lastAiCoachGeneratedMillis: Long? = null,
+    val lastAiCoachNotifiedMillis: Long? = null,
+    val githubRepoSlug: String = com.example.data.update.DEFAULT_UPDATES_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val installedReleaseTag: String? = null,
     val skippedReleaseTag: String? = null,
@@ -94,7 +98,11 @@ class UserPreferencesRepository(private val context: Context) {
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val NOTIFY_GOAL_REACHED = booleanPreferencesKey("notify_goal_reached")
         val NOTIFY_BACKGROUND_SYNC = booleanPreferencesKey("notify_background_sync")
+        val NOTIFY_AI_COACH = booleanPreferencesKey("notify_ai_coach")
         val LAST_GOAL_NOTIFIED_DATE = stringPreferencesKey("last_goal_notified_date")
+        val AI_COACH_BRIEFING_JSON = stringPreferencesKey("ai_coach_briefing_json")
+        val LAST_AI_COACH_GENERATED_MILLIS = longPreferencesKey("last_ai_coach_generated_millis")
+        val LAST_AI_COACH_NOTIFIED_MILLIS = longPreferencesKey("last_ai_coach_notified_millis")
         val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val INSTALLED_RELEASE_TAG = stringPreferencesKey("installed_release_tag")
@@ -152,8 +160,13 @@ class UserPreferencesRepository(private val context: Context) {
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: false,
             notifyGoalReached = prefs[Keys.NOTIFY_GOAL_REACHED] ?: true,
             notifyBackgroundSync = prefs[Keys.NOTIFY_BACKGROUND_SYNC] ?: true,
+            notifyAiCoach = prefs[Keys.NOTIFY_AI_COACH] ?: true,
             lastStepGoalNotifiedDateIso = prefs[Keys.LAST_GOAL_NOTIFIED_DATE],
-            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty(),
+            aiCoachBriefingJson = prefs[Keys.AI_COACH_BRIEFING_JSON]?.takeIf { it.isNotBlank() },
+            lastAiCoachGeneratedMillis = prefs[Keys.LAST_AI_COACH_GENERATED_MILLIS],
+            lastAiCoachNotifiedMillis = prefs[Keys.LAST_AI_COACH_NOTIFIED_MILLIS],
+            githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]?.takeIf { it.isNotBlank() }
+                ?: com.example.data.update.DEFAULT_UPDATES_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             installedReleaseTag = prefs[Keys.INSTALLED_RELEASE_TAG]?.takeIf { it.isNotBlank() },
             skippedReleaseTag = prefs[Keys.SKIPPED_RELEASE_TAG]?.takeIf { it.isNotBlank() },
@@ -240,8 +253,23 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.NOTIFY_BACKGROUND_SYNC] = enabled }
     }
 
+    suspend fun setNotifyAiCoach(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.NOTIFY_AI_COACH] = enabled }
+    }
+
     suspend fun setLastStepGoalNotifiedDateIso(dateIso: String) {
         context.dataStore.edit { it[Keys.LAST_GOAL_NOTIFIED_DATE] = dateIso }
+    }
+
+    suspend fun saveAiCoachBriefing(briefingJson: String, generatedAtMillis: Long) {
+        context.dataStore.edit {
+            it[Keys.AI_COACH_BRIEFING_JSON] = briefingJson
+            it[Keys.LAST_AI_COACH_GENERATED_MILLIS] = generatedAtMillis
+        }
+    }
+
+    suspend fun setLastAiCoachNotifiedMillis(millis: Long) {
+        context.dataStore.edit { it[Keys.LAST_AI_COACH_NOTIFIED_MILLIS] = millis }
     }
 
     suspend fun setGithubRepoSlug(slug: String) {

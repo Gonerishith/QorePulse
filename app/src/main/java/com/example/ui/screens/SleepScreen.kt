@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Formatters
 import com.example.data.model.SleepSummary
+import com.example.data.model.UnitSystem
 import com.example.ui.SleepTabState
 import com.example.ui.components.AuroraHeaderWash
 import com.example.ui.components.FrostedGlassSurface
@@ -47,10 +48,12 @@ import com.example.ui.components.CurvedDateStrip
 import com.example.ui.components.CurvedDateStripMath
 import com.example.ui.components.SleepBreakdownChartCard
 import com.example.ui.components.SleepHypnogramCard
+import com.example.ui.components.SleepOvernightVitalsSection
 import com.example.ui.components.SleepRadialHeroSection
 import com.example.ui.components.SleepSessionDetailSheet
 import com.example.ui.components.SleepSessionTimerCard
 import com.example.ui.components.SleepTrendMath
+import com.example.ui.components.SleepVitals7DayTrendCard
 import com.example.ui.components.SpectrumBarChartCard
 import com.example.ui.components.WeeklySleepTrendCard
 import com.example.ui.components.rememberQoreHaptics
@@ -63,6 +66,7 @@ fun SleepScreen(
     state: SleepTabState,
     selectedDay: LocalDate,
     sleepGoalMinutes: Int,
+    unitSystem: UnitSystem = UnitSystem.METRIC,
     onSelectDay: (LocalDate) -> Unit,
     onAdjustSleepGoal: (Int) -> Unit,
     onOpenDevices: () -> Unit
@@ -145,6 +149,26 @@ fun SleepScreen(
             item {
                 SleepBreakdownChartCard(
                     sessions = state.sessions,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            // While Sleeping Vitals (Heart Rate, HRV, SpO2, Body/Skin Temperature)
+            item {
+                SleepOvernightVitalsSection(
+                    sessions = state.sessions,
+                    unitSystem = unitSystem,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
+            // Historical 7-Day Sleep Vitals Trend Comparison Chart
+            item {
+                SleepVitals7DayTrendCard(
+                    trends = state.weeklyVitalTrends,
+                    selectedDay = selectedDay,
+                    unitSystem = unitSystem,
+                    onSelectDay = onSelectDay,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
@@ -287,6 +311,7 @@ fun SleepScreen(
     selectedSession?.let { session ->
         SleepSessionDetailSheet(
             session = session,
+            unitSystem = unitSystem,
             onDismiss = { selectedSession = null }
         )
     }

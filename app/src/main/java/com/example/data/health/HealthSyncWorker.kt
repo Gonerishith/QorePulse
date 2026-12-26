@@ -4,13 +4,11 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.QorePulseApp
-import com.example.data.model.HealthConnectAvailability
 import kotlinx.coroutines.flow.first
 
 /**
- * Periodic and one-time background worker that synchronizes active workouts and daily
- * summaries from Health Connect into the local Room archive when background read permission
- * is granted. Never fabricates data and fails gracefully if permissions were revoked.
+ * Reliable periodic and one-time background worker that synchronizes workouts and daily
+ * summaries from Health Connect into the local Room archive according to scheduled intervals (1h, 6h, 12h, 24h).
  */
 class HealthSyncWorker(
     appContext: Context,
@@ -24,17 +22,6 @@ class HealthSyncWorker(
         val isManualBackgroundTest = inputData.getBoolean(KEY_ONE_TIME, false)
 
         if (!isManualBackgroundTest && !prefs.backgroundSyncEnabled) {
-            return Result.success()
-        }
-
-        val permState = container.healthConnectManager.getPermissionState()
-        if (permState.availability != HealthConnectAvailability.AVAILABLE) {
-            return Result.success()
-        }
-        if (!permState.hasAnyForeground) {
-            return Result.success()
-        }
-        if (!isManualBackgroundTest && !permState.backgroundReadGranted) {
             return Result.success()
         }
 
@@ -68,15 +55,36 @@ class HealthSyncWorker(
                 }
             }
 
+            if (prefs.profile.onboardingCompleted) {
+                val coachResult = container.aiCoachService.generateAndStoreBriefing(
+                    trigger = com.example.data.ai.OpenRouterCoachService.TRIGGER_BACKGROUND_SYNC,
+                    forceRefresh = isManualBackgroundTest
+                )
+                if (coachResult is com.example.data.ai.AiCoachGenerationResult.Success &&
+                    prefs.notificationsEnabled &&
+                    prefs.notifyAiCoach
+                ) {
+                    val now = System.currentTimeMillis()
+                    val lastNotified = prefs.lastAiCoachNotifiedMillis ?: 0L
+                    val cooldownPassed = (now - lastNotified) >=
+                        com.example.data.ai.OpenRouterCoachService.BACKGROUND_SYNC_COOLDOWN_MILLIS
+                    if (isManualBackgroundTest || (coachResult.isFreshlyGenerated && cooldownPassed)) {
+                        com.example.data.notifications.QoreNotificationHelper.postAiCoachBriefing(
+                            context = applicationContext,
+                            title = coachResult.briefing.notificationTitle,
+                            shortMessage = coachResult.briefing.notificationMessage,
+                            expandedText = coachResult.briefing.formatForExpandedNotification()
+                        )
+                        container.preferences.setLastAiCoachNotifiedMillis(now)
+                    }
+                }
+            }
+
             com.example.widget.QoreWidgetUpdater.updateAll(applicationContext)
 
-            if (res.status == com.example.data.model.SyncStatus.ERROR && runAttemptCount < 2) {
-                Result.retry()
-            } else {
-                Result.success()
-            }
+            Result.success()
         } catch (_: Exception) {
-            if (runAttemptCount < 2) Result.retry() else Result.failure()
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 

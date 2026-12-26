@@ -9,6 +9,7 @@ import kotlin.math.roundToInt
 enum class AppTab(val route: String) {
     HOME("home"),
     ACTIVITY("activity"),
+    SPORTS("sports"),
     SLEEP("sleep"),
     VITALS("vitals"),
     DEVICES("devices")
@@ -138,11 +139,17 @@ data class SleepOvernightVitals(
     val avgHrvMs: Double? = null,
     val avgBodyTempCelsius: Double? = null,
     val avgSkinTempDeltaCelsius: Double? = null,
-    val avgRespiratoryRateBrpm: Double? = null
+    val avgRespiratoryRateBrpm: Double? = null,
+    val heartRateSeries: OvernightVitalSeries? = null,
+    val hrvSeries: OvernightVitalSeries? = null,
+    val spo2Series: OvernightVitalSeries? = null,
+    val temperatureSeries: OvernightVitalSeries? = null
 ) {
     val hasAnyReading: Boolean
         get() = avgHeartRateBpm != null || avgSpO2Percent != null || avgHrvMs != null ||
-            avgBodyTempCelsius != null || avgSkinTempDeltaCelsius != null || avgRespiratoryRateBrpm != null
+            avgBodyTempCelsius != null || avgSkinTempDeltaCelsius != null || avgRespiratoryRateBrpm != null ||
+            (heartRateSeries?.hasData == true) || (hrvSeries?.hasData == true) ||
+            (spo2Series?.hasData == true) || (temperatureSeries?.hasData == true)
 }
 
 data class SleepSummary(
@@ -289,6 +296,7 @@ object Formatters {
 
     fun formatSourceName(packageName: String?): String = when {
         packageName == null -> "All Sources"
+        packageName == "com.aistudio.qorepulse.krmvtz" -> "QorePulse"
         packageName == "com.pebble.plus" -> "Pebble Qore"
         packageName == "com.pebble.halo" || packageName == "com.srk.pebblehalo" -> "Pebble Halo"
         packageName == "com.pebble.qore" || packageName == "com.pebble.health" -> "Pebble Qore"

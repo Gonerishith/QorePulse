@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.os.Build
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Canvas
@@ -49,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -320,12 +318,11 @@ fun CurvedDateStrip(
         val arcContainerHeight = 112.dp
 
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Layer 1: Soft diffused frost mist behind the curved glass shelf (API 31+ native blur, strictly non-text)
+            // Layer 1: Feathered translucent frost shadow & mist behind the curved glass shelf (zero GPU RenderEffect blur)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(arcContainerHeight)
-                    .then(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Modifier.blur(18.dp) else Modifier)
             ) {
                 val w = size.width
                 val h = size.height
@@ -333,14 +330,25 @@ fun CurvedDateStrip(
                 val bottomDipY = h * 0.96f
                 val controlY = 2f * bottomDipY - cornerY
 
+                val shadowColor = if (c.isDark) Color.Black else Color(0xFF334155)
                 val shadowPath = Path().apply {
                     moveTo(0f, cornerY + 3.dp.toPx())
                     quadraticTo(w / 2f, controlY + 5.dp.toPx(), w, cornerY + 3.dp.toPx())
                 }
                 drawPath(
                     path = shadowPath,
-                    color = if (c.isDark) Color.Black.copy(alpha = 0.52f) else Color(0xFF334155).copy(alpha = 0.14f),
-                    style = Stroke(width = 10.dp.toPx())
+                    color = shadowColor.copy(alpha = if (c.isDark) 0.14f else 0.045f),
+                    style = Stroke(width = 24.dp.toPx())
+                )
+                drawPath(
+                    path = shadowPath,
+                    color = shadowColor.copy(alpha = if (c.isDark) 0.22f else 0.065f),
+                    style = Stroke(width = 14.dp.toPx())
+                )
+                drawPath(
+                    path = shadowPath,
+                    color = shadowColor.copy(alpha = if (c.isDark) 0.30f else 0.085f),
+                    style = Stroke(width = 7.dp.toPx())
                 )
 
                 val frostMistPath = Path().apply {

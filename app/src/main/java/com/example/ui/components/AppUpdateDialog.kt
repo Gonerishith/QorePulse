@@ -1,7 +1,8 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,13 +20,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -36,12 +39,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.data.update.GithubUpdateHelper
 import com.example.data.update.UpdateStage
 import com.example.data.update.UpdateUiState
@@ -67,16 +73,18 @@ fun AppUpdateDialog(
 ) {
     val release = state.release ?: return
     val c = QoreTheme.colors
+    val isBusy = state.stage == UpdateStage.DOWNLOADING ||
+        state.stage == UpdateStage.VERIFYING ||
+        state.stage == UpdateStage.INSTALLING
+    val canDismiss = !isBusy && (!release.mandatory || state.stage == UpdateStage.INSTALLED)
 
     Dialog(
         onDismissRequest = {
-            if (state.stage != UpdateStage.DOWNLOADING) {
-                onLater()
-            }
+            if (canDismiss) onLater()
         },
         properties = DialogProperties(
-            dismissOnBackPress = state.stage != UpdateStage.DOWNLOADING,
-            dismissOnClickOutside = state.stage != UpdateStage.DOWNLOADING
+            dismissOnBackPress = canDismiss,
+            dismissOnClickOutside = canDismiss
         )
     ) {
         FrostedGlassSurface(
@@ -89,40 +97,26 @@ fun AppUpdateDialog(
                 .testTag("update_dialog")
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
-                // Header
+                // QorePulse branded header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val badgeBg = when (state.stage) {
-                        UpdateStage.ERROR -> c.heartBg
-                        UpdateStage.READY_TO_INSTALL -> c.emeraldBg
-                        else -> c.stepsBg
-                    }
-                    val badgeIcon = when (state.stage) {
-                        UpdateStage.ERROR -> Icons.Rounded.ErrorOutline
-                        UpdateStage.PERMISSION_REQUIRED -> Icons.Rounded.Security
-                        UpdateStage.READY_TO_INSTALL -> Icons.Rounded.InstallMobile
-                        else -> Icons.Rounded.SystemUpdate
-                    }
-                    val badgeTint = when (state.stage) {
-                        UpdateStage.ERROR -> AccentHeart
-                        UpdateStage.READY_TO_INSTALL -> AccentEmerald
-                        else -> AccentSteps
-                    }
-
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(badgeBg)
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(androidx.compose.ui.graphics.Color.White)
+                            .border(1.dp, c.outline.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                     ) {
-                        Icon(
-                            imageVector = badgeIcon,
-                            contentDescription = null,
-                            tint = badgeTint,
-                            modifier = Modifier.size(24.dp)
+                        Image(
+                            painter = painterResource(R.drawable.img_app_logo),
+                            contentDescription = "QorePulse logo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .padding(2.dp)
                         )
                     }
 
@@ -130,55 +124,96 @@ fun AppUpdateDialog(
                         Text(
                             text = when (state.stage) {
                                 UpdateStage.DOWNLOADING -> "Downloading update…"
-                                UpdateStage.READY_TO_INSTALL -> "Update ready to install"
+                                UpdateStage.VERIFYING -> "Verifying package…"
+                                UpdateStage.READY_TO_INSTALL -> "Ready to install"
+                                UpdateStage.INSTALLING -> "Installing update…"
+                                UpdateStage.INSTALLED -> "Update installed"
                                 UpdateStage.PERMISSION_REQUIRED -> "Allow app installs"
                                 UpdateStage.ERROR -> "Update failed"
-                                else -> "Update available"
+                                else -> "QorePulse update"
                             },
                             style = MaterialTheme.typography.titleLarge,
                             color = c.ink
                         )
                         val dateStr = if (release.publishedAtMillis > 0L) {
-                            SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+                            SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
                                 .format(Date(release.publishedAtMillis))
                         } else null
                         val meta = listOfNotNull(
-                            release.title,
-                            GithubUpdateHelper.formatBytes(release.apkSizeBytes),
+                            if (release.mandatory) "Required" else "Optional",
+                            release.apkSizeBytes.takeIf { it > 0L }?.let { GithubUpdateHelper.formatBytes(it) },
                             dateStr
                         ).joinToString(" · ")
                         Text(
                             text = meta,
                             style = MaterialTheme.typography.bodySmall,
-                            color = c.inkMuted
+                            color = if (release.mandatory) AccentHeart else c.inkMuted
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Tag & repo badge row
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // Installed version -> Latest version comparison card
+                Surface(
+                    color = c.ghostTrack.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Surface(
-                        color = c.emeraldBg,
-                        shape = RoundedCornerShape(999.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = release.tagName,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = AccentEmerald,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        Column {
+                            Text(
+                                text = "Installed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.inkMuted
+                            )
+                            Text(
+                                text = if (state.installedVersionCode > 0) {
+                                    "v${state.installedVersionName.ifBlank { "1.0" }} (${state.installedVersionCode})"
+                                } else {
+                                    "v${state.installedVersionName.ifBlank { "1.0" }}"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = c.ink
+                            )
+                        }
+
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = AccentEmerald,
+                            modifier = Modifier.size(18.dp)
                         )
-                    }
-                    if (state.repoSlug.isNotBlank()) {
-                        Text(
-                            text = state.repoSlug,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = c.inkMuted
-                        )
+
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Latest",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.inkMuted
+                            )
+                            val latestLabel = when {
+                                release.versionName != null && release.versionCode != null ->
+                                    "v${release.versionName} (${release.versionCode})"
+                                else -> release.tagName
+                            }
+                            Text(
+                                text = latestLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = AccentEmerald
+                            )
+                        }
                     }
                 }
 
@@ -187,7 +222,7 @@ fun AppUpdateDialog(
                 if (cleanedNotes.isNotBlank()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Surface(
-                        color = c.ghostTrack.copy(alpha = 0.55f),
+                        color = c.ghostTrack.copy(alpha = 0.48f),
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -213,7 +248,7 @@ fun AppUpdateDialog(
                     }
                 }
 
-                // Stage-specific status / progress / errors
+                // Stage-specific status / progress / verification / error cards
                 when (state.stage) {
                     UpdateStage.DOWNLOADING -> {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -246,9 +281,82 @@ fun AppUpdateDialog(
                         }
                         Text(
                             text = progressLine,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = c.inkMuted
                         )
+                    }
+
+                    UpdateStage.VERIFYING -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            CircularProgressIndicator(
+                                color = AccentEmerald,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Checking SHA-256 checksum & signing certificate…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkMuted
+                            )
+                        }
+                    }
+
+                    UpdateStage.INSTALLING -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Surface(
+                            color = c.stepsBg.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = AccentSteps,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Confirm installation in Android's system dialog. Your fitness history and settings are preserved.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.ink
+                                )
+                            }
+                        }
+                    }
+
+                    UpdateStage.INSTALLED -> {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            color = c.emeraldBg.copy(alpha = 0.75f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = AccentEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "QorePulse updated cleanly with all data preserved.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.ink
+                                )
+                            }
+                        }
                     }
 
                     UpdateStage.PERMISSION_REQUIRED -> {
@@ -259,7 +367,7 @@ fun AppUpdateDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Android requires permission for QorePulse to install APK updates directly. Tap Allow installs below, toggle permission on, and installation will continue automatically.",
+                                text = "Android requires permission for QorePulse to install verified APK updates. Tap Allow installs below, toggle permission on, and installation will continue.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.ink,
                                 modifier = Modifier.padding(12.dp)
@@ -274,12 +382,24 @@ fun AppUpdateDialog(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Package downloaded cleanly. Tap Install update to open Android's installer.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = c.ink,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(12.dp)
-                            )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = AccentEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = state.verificationNote
+                                        ?: "Verified package ready. Tap Install update to confirm.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.ink
+                                )
+                            }
                         }
                     }
 
@@ -299,7 +419,27 @@ fun AppUpdateDialog(
                         }
                     }
 
-                    else -> Unit
+                    else -> {
+                        if (release.sha256 != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = AccentEmerald,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "SHA-256 & signing key verified before install",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkMuted
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -309,7 +449,7 @@ fun AppUpdateDialog(
                     UpdateStage.DOWNLOADING -> {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = if (release.mandatory) Arrangement.Start else Arrangement.SpaceBetween
                         ) {
                             TextButton(
                                 onClick = onCancelDownload,
@@ -319,14 +459,51 @@ fun AppUpdateDialog(
                             ) {
                                 Text("Cancel", color = AccentHeart)
                             }
-                            TextButton(
-                                onClick = onLater,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("update_later_btn")
-                            ) {
-                                Text("Hide", color = c.inkMuted)
+                            if (!release.mandatory) {
+                                TextButton(
+                                    onClick = onLater,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_later_btn")
+                                ) {
+                                    Text("Hide", color = c.inkMuted)
+                                }
                             }
+                        }
+                    }
+
+                    UpdateStage.VERIFYING, UpdateStage.INSTALLING -> {
+                        if (!release.mandatory) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(
+                                    onClick = onLater,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_later_btn")
+                                ) {
+                                    Text("Hide", color = c.inkMuted)
+                                }
+                            }
+                        }
+                    }
+
+                    UpdateStage.INSTALLED -> {
+                        Button(
+                            onClick = onLater,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = c.activePill,
+                                contentColor = c.onActivePill
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("update_done_btn")
+                        ) {
+                            Text("Done")
                         }
                     }
 
@@ -347,18 +524,20 @@ fun AppUpdateDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Allow installs")
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = onLater,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("update_later_btn")
+                        if (!release.mandatory) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
                             ) {
-                                Text("Later", color = c.inkMuted)
+                                TextButton(
+                                    onClick = onLater,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_later_btn")
+                                ) {
+                                    Text("Remind Me Later", color = c.inkMuted)
+                                }
                             }
                         }
                     }
@@ -380,18 +559,20 @@ fun AppUpdateDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Install update")
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = onLater,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("update_later_btn")
+                        if (!release.mandatory) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
                             ) {
-                                Text("Later", color = c.inkMuted)
+                                TextButton(
+                                    onClick = onLater,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_later_btn")
+                                ) {
+                                    Text("Remind Me Later", color = c.inkMuted)
+                                }
                             }
                         }
                     }
@@ -411,18 +592,20 @@ fun AppUpdateDialog(
                         ) {
                             Text("Retry")
                         }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = onLater,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("update_later_btn")
+                        if (!release.mandatory) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
                             ) {
-                                Text("Close", color = c.inkMuted)
+                                TextButton(
+                                    onClick = onLater,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_later_btn")
+                                ) {
+                                    Text("Close", color = c.inkMuted)
+                                }
                             }
                         }
                     }
@@ -442,31 +625,33 @@ fun AppUpdateDialog(
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Update now")
+                            Text("Update Now")
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = onSkipRelease,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("update_skip_btn")
+                        if (!release.mandatory) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Skip", color = c.inkMuted)
-                            }
-                            TextButton(
-                                onClick = onLater,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("update_later_btn")
-                            ) {
-                                Text("Later", color = c.ink)
+                                TextButton(
+                                    onClick = onSkipRelease,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_skip_btn")
+                                ) {
+                                    Text("Skip", color = c.inkMuted)
+                                }
+                                TextButton(
+                                    onClick = onLater,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("update_later_btn")
+                                ) {
+                                    Text("Remind Me Later", color = c.ink)
+                                }
                             }
                         }
                     }

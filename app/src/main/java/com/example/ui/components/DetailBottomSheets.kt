@@ -500,6 +500,7 @@ fun DailyActivityDetailSheet(
 @Composable
 fun SleepSessionDetailSheet(
     session: SleepSummary,
+    unitSystem: UnitSystem = UnitSystem.METRIC,
     onDismiss: () -> Unit
 ) {
     val c = QoreTheme.colors
@@ -603,6 +604,11 @@ fun SleepSessionDetailSheet(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            SleepSheetOvernightVitalsSection(
+                session = session,
+                unitSystem = unitSystem
+            )
         }
     }
 }

@@ -6,6 +6,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.data.ai.AiCoachAskResult
+import com.example.data.ai.AiCoachBriefing
+import com.example.data.ai.AiCoachFeedback
+import com.example.data.ai.AiCoachGenerationResult
+import com.example.data.ai.AiCoachReply
+import com.example.data.ai.AiCoachStatus
+import com.example.data.ai.AiCoachUiState
+import com.example.data.ai.OpenRouterCoachService
 import com.example.data.ble.BleUiState
 import com.example.data.ble.ScannedBleDevice
 import com.example.data.db.BleDeviceEntity
@@ -21,6 +29,7 @@ import com.example.data.model.DateRangeBounds
 import com.example.data.model.HealthConnectAvailability
 import com.example.data.model.HeartRate24hData
 import com.example.data.model.MetricSeriesPoint
+import com.example.data.model.OvernightVital7DayTrend
 import com.example.data.model.PebbleCapabilityCatalog
 import com.example.data.model.PebbleCapabilitySnapshot
 import com.example.data.model.ProfileAnalyzer
@@ -28,11 +37,15 @@ import com.example.data.model.ProfileMetrics
 import com.example.data.model.RangeMode
 import com.example.data.model.ReadinessAnalyzer
 import com.example.data.model.ReadinessDashboardState
+import com.example.data.model.SleepOvernightAnalyzer
 import com.example.data.model.SleepStageBreakdown
 import com.example.data.model.SleepSummary
 import com.example.data.model.SportModeSummary
 import com.example.data.model.SyncResult
 import com.example.data.model.UnitSystem
+import com.example.data.model.VitalDetailAnalyzer
+import com.example.data.model.VitalDetailMetric
+import com.example.data.model.VitalDetailUiState
 import com.example.data.model.VitalFocusSection
 import com.example.data.model.VitalSummary
 import com.example.data.model.VitalType
@@ -40,7 +53,15 @@ import com.example.data.prefs.AppPreferences
 import com.example.data.prefs.UserProfile
 import com.example.data.repository.ArchiveStats
 import com.example.data.repository.HealthRepository
+import com.example.data.model.SportModeSpec
+import com.example.data.sports.ActiveSportSessionState
+import com.example.data.sports.SportsSessionTracker
+import com.example.data.update.AUTO_UPDATE_INTERVAL_MILLIS
+import com.example.data.update.ApkVerificationResult
+import com.example.data.update.DEFAULT_UPDATES_REPO_SLUG
 import com.example.data.update.GithubUpdateHelper
+import com.example.data.update.UpdateInstallEvent
+import com.example.data.update.UpdateInstallReceiver
 import com.example.data.update.UpdateStage
 import com.example.data.update.UpdateUiState
 import com.example.ui.components.SleepTrendMath
@@ -121,7 +142,8 @@ data class SleepTabState(
     val avgOvernightTempDeltaC: Double? = null,
     val avgOvernightBodyTempC: Double? = null,
     val avgOvernightRespRateBrpm: Double? = null,
-    val sleepDebtMinutes: Int? = null
+    val sleepDebtMinutes: Int? = null,
+    val weeklyVitalTrends: List<OvernightVital7DayTrend> = emptyList()
 )
 
 data class VitalsTabState(
@@ -134,7 +156,10 @@ data class VitalsTabState(
     val spo2Series: List<MetricSeriesPoint> = emptyList(),
     val tempSeries: List<MetricSeriesPoint> = emptyList(),
     val respiratorySeries: List<MetricSeriesPoint> = emptyList(),
-    val vo2MaxSeries: List<MetricSeriesPoint> = emptyList()
+    val vo2MaxSeries: List<MetricSeriesPoint> = emptyList(),
+    val floorsSeries: List<MetricSeriesPoint> = emptyList(),
+    val weightSeries: List<MetricSeriesPoint> = emptyList(),
+    val bodyFatSeries: List<MetricSeriesPoint> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -144,8 +169,13 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     private val prefsRepo = container.preferences
     private val syncScheduler = container.healthSyncScheduler
     val bleRepo = container.bleRepository
+    val sportsTracker: SportsSessionTracker = container.sportsTracker
     private val exportRepo = container.exportRepository
     private val updateRepo = container.githubUpdateRepository
+    private val aiCoachService = container.aiCoachService
+    private val aiCoachHistory = container.aiCoachHistoryRepository
+
+    val activeSportSession: StateFlow<ActiveSportSessionState> = sportsTracker.state
 
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -158,7 +188,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     val backgroundSyncStatus: StateFlow<BackgroundSyncStatus> = syncScheduler.periodicStatus
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BackgroundSyncStatus())
 
-    private val _permissionState = MutableStateFlow(HealthPermissionState(availability = repo.healthConnect.checkAvailability()))
+    private val _permissionState = MutableStateFlow(HealthPermissionState(availability = HealthConnectAvailability.UNAVAILABLE))
     val permissionState: StateFlow<HealthPermissionState> = _permissionState.asStateFlow()
 
     private val _requestBackgroundPermissionEvent = MutableSharedFlow<Unit>()
@@ -185,6 +215,60 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             ProfileAnalyzer.calculate(UserProfile())
         )
 
+    private data class AiCoachRuntimeState(
+        val isRefreshing: Boolean = false,
+        val isAsking: Boolean = false,
+        val activeReply: AiCoachReply? = null,
+        val activeSessionId: String? = null,
+        val askError: String? = null,
+        val overrideStatus: AiCoachStatus? = null,
+        val statusMessage: String? = null
+    )
+
+    private val _aiCoachRuntime = MutableStateFlow(AiCoachRuntimeState())
+    private val _isAiCoachExpanded = MutableStateFlow(false)
+    val isAiCoachExpanded: StateFlow<Boolean> = _isAiCoachExpanded.asStateFlow()
+    private var hasShownEntryCoachToast = false
+
+    val aiCoachState: StateFlow<AiCoachUiState> = combine(
+        preferences,
+        _aiCoachRuntime,
+        aiCoachHistory.sessions
+    ) { prefs, runtime, sessions ->
+        val cached = AiCoachBriefing.fromJson(prefs.aiCoachBriefingJson)
+        val keyConfigured = aiCoachService.isApiKeyConfigured()
+        val resolvedStatus = when {
+            runtime.isRefreshing && cached == null -> AiCoachStatus.LOADING
+            runtime.overrideStatus != null && cached == null -> runtime.overrideStatus
+            cached != null -> AiCoachStatus.READY
+            !keyConfigured -> AiCoachStatus.MISSING_API_KEY
+            else -> AiCoachStatus.IDLE
+        }
+        val resolvedMessage = runtime.statusMessage ?: when (resolvedStatus) {
+            AiCoachStatus.MISSING_API_KEY ->
+                "Add OPENROUTER_API_KEY in AI Studio Secrets to enable AI Coach."
+            else -> null
+        }
+        val activeSession = runtime.activeSessionId?.let { id -> sessions.firstOrNull { it.id == id } }
+        AiCoachUiState(
+            status = resolvedStatus,
+            briefing = cached,
+            statusMessage = resolvedMessage,
+            isRefreshing = runtime.isRefreshing,
+            isAsking = runtime.isAsking,
+            activeReply = runtime.activeReply,
+            askError = runtime.askError,
+            isApiKeyConfigured = keyConfigured,
+            activeSessionId = activeSession?.id,
+            activeMessages = activeSession?.messages.orEmpty(),
+            chatSessions = sessions
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        AiCoachUiState(isApiKeyConfigured = aiCoachService.isApiKeyConfigured())
+    )
+
     private val _isEditingProfile = MutableStateFlow(false)
     val isEditingProfile: StateFlow<Boolean> = _isEditingProfile.asStateFlow()
 
@@ -199,6 +283,15 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _vitalsFocusSection = MutableStateFlow<VitalFocusSection?>(null)
     val vitalsFocusSection: StateFlow<VitalFocusSection?> = _vitalsFocusSection.asStateFlow()
+
+    private val _selectedVitalDetail = MutableStateFlow<VitalDetailMetric?>(null)
+    val selectedVitalDetail: StateFlow<VitalDetailMetric?> = _selectedVitalDetail.asStateFlow()
+
+    private val _vitalDetailRangeMode = MutableStateFlow(RangeMode.WEEK)
+    val vitalDetailRangeMode: StateFlow<RangeMode> = _vitalDetailRangeMode.asStateFlow()
+
+    private val _vitalDetailAnchorDate = MutableStateFlow(LocalDate.now())
+    val vitalDetailAnchorDate: StateFlow<LocalDate> = _vitalDetailAnchorDate.asStateFlow()
 
     private val _selectedDay = MutableStateFlow(LocalDate.now())
     val selectedDay: StateFlow<LocalDate> = _selectedDay.asStateFlow()
@@ -222,7 +315,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         HealthRepository.boundsFor(RangeMode.WEEK, LocalDate.now(), null)
     )
 
-    private val _hcAvailability = MutableStateFlow(repo.healthConnect.checkAvailability())
+    private val _hcAvailability = MutableStateFlow(HealthConnectAvailability.UNAVAILABLE)
     val hcAvailability: StateFlow<HealthConnectAvailability> = _hcAvailability.asStateFlow()
 
     private val _grantedPermissions = MutableStateFlow<Set<String>>(emptySet())
@@ -376,7 +469,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             val dayIso = day.toString()
             val prevDayBounds = DateRangeBounds(day.minusDays(1), day.minusDays(1))
             val trailingWeekBounds = DateRangeBounds(day.minusDays(6), day)
-            val extendedVitalsBounds = DateRangeBounds(day.minusDays(1), day)
+            val extendedVitalsBounds = DateRangeBounds(day.minusDays(7), day)
             combine(
                 repo.observeSleepSummaries(trailingWeekBounds, src),
                 repo.observeSleepSummaries(prevDayBounds, src),
@@ -419,6 +512,12 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     sessions = weekRawSessions
                 )
 
+                val weeklyVitalTrends = SleepOvernightAnalyzer.buildWeeklyComparisonTrends(
+                    endDate = day,
+                    weekSessions = weekRawSessions,
+                    weekVitals = vitals
+                )
+
                 SleepTabState(
                     sessions = sessions,
                     latest = sessions.firstOrNull(),
@@ -434,7 +533,8 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     avgOvernightTempDeltaC = if (skinTempVals.isNotEmpty()) skinTempVals.average() else null,
                     avgOvernightBodyTempC = if (bodyTempVals.isNotEmpty()) bodyTempVals.average() else null,
                     avgOvernightRespRateBrpm = if (respVals.isNotEmpty()) respVals.average() else null,
-                    sleepDebtMinutes = debtMin
+                    sleepDebtMinutes = debtMin,
+                    weeklyVitalTrends = weeklyVitalTrends
                 )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SleepTabState())
@@ -512,10 +612,95 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     spo2Series = toSeries(VitalType.SPO2),
                     tempSeries = toSeries(VitalType.BODY_TEMP).ifEmpty { toSeries(VitalType.SKIN_TEMP_DELTA) },
                     respiratorySeries = toSeries(VitalType.RESPIRATORY_RATE),
-                    vo2MaxSeries = toSeries(VitalType.VO2_MAX)
+                    vo2MaxSeries = toSeries(VitalType.VO2_MAX),
+                    floorsSeries = toSeries(VitalType.FLOORS_CLIMBED),
+                    weightSeries = toSeries(VitalType.WEIGHT),
+                    bodyFatSeries = toSeries(VitalType.BODY_FAT)
                 )
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VitalsTabState())
+
+    private data class VitalDetailQuery(
+        val metric: VitalDetailMetric?,
+        val mode: RangeMode,
+        val anchor: LocalDate,
+        val source: String?,
+        val unitSystem: UnitSystem
+    )
+
+    // ── Reactive Drill-Down Vital Detail State (Day / Week / Month / Year + 7d + Donut) ───
+    val vitalDetailState: StateFlow<VitalDetailUiState> = combine(
+        _selectedVitalDetail,
+        _vitalDetailRangeMode,
+        _vitalDetailAnchorDate,
+        selectedSourceFlow,
+        preferences.map { it.unitSystem }
+    ) { metric, mode, anchor, src, unitSystem ->
+        VitalDetailQuery(metric, mode, anchor, src, unitSystem)
+    }.flatMapLatest { q ->
+        val metric = q.metric ?: return@flatMapLatest kotlinx.coroutines.flow.flowOf(VitalDetailUiState())
+        val mode = q.mode
+        val anchor = q.anchor
+        val src = q.source
+        val unitSystem = q.unitSystem
+        val today = LocalDate.now()
+        val bounds = VitalDetailAnalyzer.boundsFor(mode, anchor)
+        val last7Bounds = DateRangeBounds(anchor.minusDays(6), anchor)
+
+        when (metric) {
+            VitalDetailMetric.STRESS -> combine(
+                repo.observeVitalsByType(VitalType.HRV_RMSSD, bounds, src),
+                repo.observeVitalsByType(VitalType.RESTING_HR, bounds, src),
+                repo.observeVitalsByType(VitalType.HRV_RMSSD, last7Bounds, src),
+                repo.observeVitalsByType(VitalType.RESTING_HR, last7Bounds, src)
+            ) { hrvP, rhrP, hrv7, rhr7 ->
+                VitalDetailAnalyzer.compute(
+                    metric = metric,
+                    rangeMode = mode,
+                    bounds = bounds,
+                    today = today,
+                    periodSamples = VitalDetailAnalyzer.buildStressSamples(hrvP, rhrP),
+                    last7DaysSamples = VitalDetailAnalyzer.buildStressSamples(hrv7, rhr7),
+                    unitSystem = unitSystem
+                )
+            }
+            VitalDetailMetric.TEMPERATURE -> combine(
+                repo.observeVitalsByType(VitalType.BODY_TEMP, bounds, src),
+                repo.observeVitalsByType(VitalType.SKIN_TEMP_DELTA, bounds, src),
+                repo.observeVitalsByType(VitalType.BODY_TEMP, last7Bounds, src),
+                repo.observeVitalsByType(VitalType.SKIN_TEMP_DELTA, last7Bounds, src)
+            ) { bodyP, deltaP, body7, delta7 ->
+                val useDelta = bodyP.isEmpty() && body7.isEmpty() && (deltaP.isNotEmpty() || delta7.isNotEmpty())
+                VitalDetailAnalyzer.compute(
+                    metric = metric,
+                    rangeMode = mode,
+                    bounds = bounds,
+                    today = today,
+                    periodSamples = if (useDelta) deltaP else bodyP,
+                    last7DaysSamples = if (useDelta) delta7 else body7,
+                    unitSystem = unitSystem,
+                    isTemperatureDelta = useDelta
+                )
+            }
+            else -> {
+                val vitalType = metric.vitalType ?: VitalType.HRV_RMSSD
+                combine(
+                    repo.observeVitalsByType(vitalType, bounds, src),
+                    repo.observeVitalsByType(vitalType, last7Bounds, src)
+                ) { periodSamples, last7Samples ->
+                    VitalDetailAnalyzer.compute(
+                        metric = metric,
+                        rangeMode = mode,
+                        bounds = bounds,
+                        today = today,
+                        periodSamples = periodSamples,
+                        last7DaysSamples = last7Samples,
+                        unitSystem = unitSystem
+                    )
+                }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VitalDetailUiState())
 
     // ── Reactive Readiness & Bento Grid State (14-day rolling window) ─────────
     val readinessState: StateFlow<ReadinessDashboardState> = selectedSourceFlow.flatMapLatest { src ->
@@ -582,19 +767,86 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     init {
         refreshHealthConnectStatus()
         reconcilePendingAppUpdate()
+        observeInstallEvents()
+        observeSportsTelemetryInputs()
+        viewModelScope.launch { aiCoachHistory.load() }
+    }
+
+    private fun observeSportsTelemetryInputs() {
+        viewModelScope.launch {
+            bleRepo.state.collect { ble ->
+                sportsTracker.ingestBleTelemetry(ble)
+            }
+        }
+        viewModelScope.launch {
+            preferences.collect { prefs ->
+                sportsTracker.updateProfileMetrics(
+                    weightKg = prefs.profile.weightKg,
+                    heightCm = prefs.profile.heightCm
+                )
+            }
+        }
     }
 
     fun selectTab(tab: AppTab) {
+        if (tab == AppTab.VITALS) {
+            _selectedVitalDetail.value = null
+        }
         _selectedTab.value = tab
     }
 
     fun navigateToVitalSection(section: VitalFocusSection) {
-        _vitalsFocusSection.value = section
-        _selectedTab.value = AppTab.VITALS
+        when (section) {
+            VitalFocusSection.HEART_RATE -> openVitalDetail(VitalDetailMetric.HEART_RATE)
+            VitalFocusSection.STRESS -> openVitalDetail(VitalDetailMetric.STRESS)
+            VitalFocusSection.HRV -> openVitalDetail(VitalDetailMetric.HRV_RMSSD)
+            VitalFocusSection.VITALS -> {
+                _selectedVitalDetail.value = null
+                _vitalsFocusSection.value = VitalFocusSection.VITALS
+                _selectedTab.value = AppTab.VITALS
+            }
+        }
     }
 
     fun clearVitalFocusSection() {
         _vitalsFocusSection.value = null
+    }
+
+    fun openVitalDetail(metric: VitalDetailMetric) {
+        _selectedVitalDetail.value = metric
+        _vitalDetailRangeMode.value = RangeMode.WEEK
+        _vitalDetailAnchorDate.value = LocalDate.now()
+        _selectedTab.value = AppTab.VITALS
+    }
+
+    fun closeVitalDetail() {
+        _selectedVitalDetail.value = null
+    }
+
+    fun selectVitalDetailRangeMode(mode: RangeMode) {
+        _vitalDetailRangeMode.value = mode
+        if (_vitalDetailAnchorDate.value.isAfter(LocalDate.now())) {
+            _vitalDetailAnchorDate.value = LocalDate.now()
+        }
+    }
+
+    fun selectVitalDetailAnchorDate(date: LocalDate) {
+        val today = LocalDate.now()
+        _vitalDetailAnchorDate.value = if (date.isAfter(today)) today else date
+    }
+
+    fun shiftVitalDetailPeriod(forward: Boolean) {
+        val step = if (forward) 1L else -1L
+        val current = _vitalDetailAnchorDate.value
+        val next = when (_vitalDetailRangeMode.value) {
+            RangeMode.DAY -> current.plusDays(step)
+            RangeMode.WEEK -> current.plusWeeks(step)
+            RangeMode.MONTH -> current.plusMonths(step)
+            RangeMode.YEAR -> current.plusYears(step)
+            RangeMode.CUSTOM -> current.plusWeeks(step)
+        }
+        val today = LocalDate.now()
+        _vitalDetailAnchorDate.value = if (forward && next.isAfter(today)) today else next
     }
 
     fun selectDay(date: LocalDate) {
@@ -624,7 +876,9 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     fun refreshHealthConnectStatus() {
         viewModelScope.launch {
-            val state = repo.healthConnect.getPermissionState()
+            val state = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                repo.healthConnect.getPermissionState()
+            }
             _permissionState.value = state
             _hcAvailability.value = state.availability
             _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
@@ -740,6 +994,14 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
                 val fullMsg = if (!bleNote.isNullOrBlank()) "${result.message} ($bleNote)" else result.message
                 _snackbarEvents.emit(fullMsg)
+                if (preferences.value.profile.onboardingCompleted) {
+                    val coachTrigger = if (originLabel == "Launch") {
+                        OpenRouterCoachService.TRIGGER_APP_OPEN
+                    } else {
+                        OpenRouterCoachService.TRIGGER_MANUAL
+                    }
+                    refreshAiCoach(trigger = coachTrigger, forceRefresh = false)
+                }
             } finally {
                 _isSyncing.value = false
                 _syncStageLabel.value = null
@@ -821,6 +1083,186 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setNotifyBackgroundSync(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setNotifyBackgroundSync(enabled) }
+    }
+
+    fun setNotifyAiCoach(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setNotifyAiCoach(enabled) }
+    }
+
+    fun refreshAiCoach(
+        trigger: String = OpenRouterCoachService.TRIGGER_APP_OPEN,
+        forceRefresh: Boolean = false
+    ) {
+        if (!preferences.value.profile.onboardingCompleted) return
+        if (_aiCoachRuntime.value.isRefreshing) return
+        viewModelScope.launch {
+            val prev = _aiCoachRuntime.value
+            _aiCoachRuntime.value = prev.copy(
+                isRefreshing = true,
+                askError = null,
+                overrideStatus = AiCoachStatus.LOADING,
+                statusMessage = "Analyzing vitals, sleep & food coaching…"
+            )
+            when (val res = aiCoachService.generateAndStoreBriefing(trigger = trigger, forceRefresh = forceRefresh)) {
+                is AiCoachGenerationResult.Success -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isRefreshing = false,
+                        activeReply = if (forceRefresh) null else _aiCoachRuntime.value.activeReply,
+                        overrideStatus = AiCoachStatus.READY,
+                        statusMessage = null
+                    )
+                    if (!hasShownEntryCoachToast || trigger == OpenRouterCoachService.TRIGGER_MANUAL) {
+                        hasShownEntryCoachToast = true
+                        val headline = res.briefing.headline.ifBlank { res.briefing.notificationMessage }
+                        if (headline.isNotBlank()) {
+                            _snackbarEvents.emit("${res.briefing.greeting}: $headline")
+                        }
+                    }
+                }
+                AiCoachGenerationResult.MissingApiKey -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isRefreshing = false,
+                        overrideStatus = AiCoachStatus.MISSING_API_KEY,
+                        statusMessage = "Add OPENROUTER_API_KEY in AI Studio Secrets to enable AI Coach."
+                    )
+                }
+                AiCoachGenerationResult.InsufficientData -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isRefreshing = false,
+                        overrideStatus = AiCoachStatus.INSUFFICIENT_DATA,
+                        statusMessage = "Sync steps, sleep, or vitals so AI Coach can personalize guidance."
+                    )
+                }
+                is AiCoachGenerationResult.Error -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isRefreshing = false,
+                        overrideStatus = AiCoachStatus.ERROR,
+                        statusMessage = res.message
+                    )
+                    if (forceRefresh) {
+                        _snackbarEvents.emit("AI Coach: ${res.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    fun openAiCoachFullScreen() {
+        _isAiCoachExpanded.value = true
+    }
+
+    fun closeAiCoachFullScreen() {
+        _isAiCoachExpanded.value = false
+    }
+
+    fun startNewCoachChat() {
+        _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+            activeSessionId = null,
+            activeReply = null,
+            askError = null
+        )
+    }
+
+    fun selectCoachSession(sessionId: String) {
+        val target = aiCoachHistory.sessions.value.firstOrNull { it.id == sessionId } ?: return
+        val lastBot = target.messages.lastOrNull { !it.isUser }
+        val lastUser = target.messages.lastOrNull { it.isUser }
+        _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+            activeSessionId = target.id,
+            activeReply = if (lastBot != null && lastUser != null) {
+                AiCoachReply(
+                    promptLabel = lastUser.promptLabel ?: "Coach reply",
+                    question = lastUser.text,
+                    answer = lastBot.text,
+                    timestampMillis = lastBot.timestampMillis
+                )
+            } else null,
+            askError = null
+        )
+    }
+
+    fun deleteCoachSession(sessionId: String) {
+        viewModelScope.launch {
+            aiCoachHistory.deleteSession(sessionId)
+            if (_aiCoachRuntime.value.activeSessionId == sessionId) {
+                startNewCoachChat()
+            }
+        }
+    }
+
+    fun clearCoachHistory() {
+        viewModelScope.launch {
+            aiCoachHistory.clearAll()
+            startNewCoachChat()
+        }
+    }
+
+    fun setCoachMessageFeedback(messageId: String, feedback: AiCoachFeedback) {
+        val sessionId = _aiCoachRuntime.value.activeSessionId ?: return
+        val currentMsg = aiCoachHistory.sessions.value
+            .firstOrNull { it.id == sessionId }
+            ?.messages
+            ?.firstOrNull { it.id == messageId }
+        val toggled = if (currentMsg?.feedback == feedback) null else feedback
+        viewModelScope.launch {
+            aiCoachHistory.setMessageFeedback(sessionId, messageId, toggled)
+        }
+    }
+
+    fun askAiCoach(question: String, promptLabel: String? = null) {
+        val clean = question.trim()
+        if (clean.isEmpty() || _aiCoachRuntime.value.isAsking) return
+        viewModelScope.launch {
+            val activeId = _aiCoachRuntime.value.activeSessionId
+            val existingHistory = activeId?.let { id ->
+                aiCoachHistory.sessions.value.firstOrNull { it.id == id }?.messages
+            }.orEmpty()
+
+            _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                isAsking = true,
+                askError = null
+            )
+            when (val res = aiCoachService.askCoach(
+                question = clean,
+                promptLabel = promptLabel,
+                conversationHistory = existingHistory
+            )) {
+                is AiCoachAskResult.Success -> {
+                    val savedSession = aiCoachHistory.appendExchange(
+                        sessionId = activeId,
+                        userText = clean,
+                        promptLabel = promptLabel,
+                        assistantText = res.reply.answer,
+                        timestampMillis = res.reply.timestampMillis
+                    )
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isAsking = false,
+                        activeSessionId = savedSession.id,
+                        activeReply = res.reply,
+                        askError = null
+                    )
+                }
+                AiCoachAskResult.MissingApiKey -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isAsking = false,
+                        askError = "Add OPENROUTER_API_KEY in AI Studio Secrets to chat with your coach."
+                    )
+                }
+                is AiCoachAskResult.Error -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isAsking = false,
+                        askError = res.message
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAiCoachReply() {
+        _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+            activeReply = null,
+            askError = null
+        )
     }
 
     fun checkAndNotifyGoalReached(context: android.content.Context) {
@@ -928,24 +1370,78 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // ── In-App GitHub Releases Updater ────────────────────────────────────────
+    // ── Production OTA Updater (Public Manifest + SHA-256 + Cert Verification) ─
+    private fun observeInstallEvents() {
+        viewModelScope.launch {
+            UpdateInstallReceiver.events.collect { event ->
+                when (event) {
+                    is UpdateInstallEvent.UserConfirmationRequired -> {
+                        _updateState.value = _updateState.value.copy(
+                            stage = UpdateStage.INSTALLING,
+                            showDialog = true,
+                            statusNote = "Confirm installation in Android dialog…"
+                        )
+                        _launchActivityIntentEvent.emit(event.confirmIntent)
+                    }
+
+                    UpdateInstallEvent.Success -> {
+                        val tag = _updateState.value.release?.tagName
+                        if (!tag.isNullOrBlank()) {
+                            prefsRepo.markInstalledRelease(tag)
+                        }
+                        updateRepo.cleanupCachedApks()
+                        _updateState.value = _updateState.value.copy(
+                            stage = UpdateStage.INSTALLED,
+                            downloadedApkPath = null,
+                            statusNote = "Updated to ${tag ?: "latest version"}",
+                            errorMessage = null
+                        )
+                        _snackbarEvents.emit("QorePulse updated successfully.")
+                    }
+
+                    is UpdateInstallEvent.Failure -> {
+                        _updateState.value = _updateState.value.copy(
+                            stage = UpdateStage.ERROR,
+                            showDialog = true,
+                            errorMessage = event.message,
+                            statusNote = "Installation did not complete"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun reconcilePendingAppUpdate() {
         viewModelScope.launch {
-            updateRepo.cleanupCachedApks()
             val prefs = prefsRepo.preferences.first()
             val pendingTag = prefs.pendingInstallTag
             val startedMs = prefs.pendingInstallStartedMillis
+            val (installedCode, installedName, appUpdatedAt) =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    updateRepo.cleanupCachedApks()
+                    Triple(
+                        updateRepo.getInstalledVersionCode(),
+                        updateRepo.getInstalledVersionName(),
+                        if (!pendingTag.isNullOrBlank() && startedMs != null) {
+                            updateRepo.getAppLastUpdateTimeMillis()
+                        } else {
+                            0L
+                        }
+                    )
+                }
             if (!pendingTag.isNullOrBlank() && startedMs != null) {
-                val appUpdatedAt = updateRepo.getAppLastUpdateTimeMillis()
                 if (appUpdatedAt >= startedMs) {
                     prefsRepo.markInstalledRelease(pendingTag)
                 } else if (System.currentTimeMillis() - startedMs > 24L * 60L * 60L * 1000L) {
                     prefsRepo.setPendingInstall(null, null)
                 }
             }
-            if (_updateState.value.repoSlug.isBlank() && prefs.githubRepoSlug.isNotBlank()) {
-                _updateState.value = _updateState.value.copy(repoSlug = prefs.githubRepoSlug)
-            }
+            _updateState.value = _updateState.value.copy(
+                repoSlug = prefs.githubRepoSlug.ifBlank { DEFAULT_UPDATES_REPO_SLUG },
+                installedVersionCode = installedCode,
+                installedVersionName = installedName
+            )
         }
     }
 
@@ -953,14 +1449,23 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val trimmed = rawInput.trim()
             if (trimmed.isEmpty()) {
-                prefsRepo.setGithubRepoSlug("")
-                _updateState.value = UpdateUiState()
-                _snackbarEvents.emit("GitHub update repository cleared.")
+                prefsRepo.setGithubRepoSlug(DEFAULT_UPDATES_REPO_SLUG)
+                val (installedCode, installedName) =
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        updateRepo.getInstalledVersionCode() to updateRepo.getInstalledVersionName()
+                    }
+                _updateState.value = UpdateUiState(
+                    repoSlug = DEFAULT_UPDATES_REPO_SLUG,
+                    installedVersionCode = installedCode,
+                    installedVersionName = installedName,
+                    statusNote = "Reset to $DEFAULT_UPDATES_REPO_SLUG"
+                )
+                _snackbarEvents.emit("Reset update source to $DEFAULT_UPDATES_REPO_SLUG.")
                 return@launch
             }
             val normalized = GithubUpdateHelper.normalizeRepoSlug(trimmed)
             if (normalized == null) {
-                _snackbarEvents.emit("Enter a valid GitHub repo (e.g. username/QorePulse).")
+                _snackbarEvents.emit("Enter a valid GitHub repo (e.g. Gonerishith/QorePulse-Updates).")
                 return@launch
             }
             prefsRepo.setGithubRepoSlug(normalized)
@@ -981,39 +1486,47 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     fun checkForUpdates(manual: Boolean) {
         val currentStage = _updateState.value.stage
-        if (currentStage == UpdateStage.CHECKING || currentStage == UpdateStage.DOWNLOADING) {
-            if (manual && currentStage == UpdateStage.DOWNLOADING) {
+        if (currentStage == UpdateStage.CHECKING ||
+            currentStage == UpdateStage.DOWNLOADING ||
+            currentStage == UpdateStage.VERIFYING ||
+            currentStage == UpdateStage.INSTALLING
+        ) {
+            if (manual && currentStage != UpdateStage.CHECKING) {
                 _updateState.value = _updateState.value.copy(showDialog = true)
             }
             return
         }
         viewModelScope.launch {
             val prefs = prefsRepo.preferences.first()
-            val slug = GithubUpdateHelper.normalizeRepoSlug(prefs.githubRepoSlug)
-            if (slug == null) {
-                if (manual) {
-                    _snackbarEvents.emit("Save your GitHub repository (owner/repo) in Settings first.")
+            val (installedCode, installedName) =
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    updateRepo.getInstalledVersionCode() to updateRepo.getInstalledVersionName()
                 }
-                return@launch
-            }
+            val slug = GithubUpdateHelper.normalizeRepoSlug(prefs.githubRepoSlug)
+                ?: DEFAULT_UPDATES_REPO_SLUG
 
             _updateState.value = _updateState.value.copy(
                 stage = UpdateStage.CHECKING,
                 errorMessage = null,
-                statusNote = "Checking $slug…",
-                repoSlug = slug
+                statusNote = "Checking for updates…",
+                repoSlug = slug,
+                installedVersionCode = installedCode,
+                installedVersionName = installedName
             )
 
             updateRepo.fetchLatestRelease(slug)
                 .onSuccess { release ->
                     prefsRepo.setLastUpdateCheckMillis(System.currentTimeMillis())
-                    val appUpdatedAt = updateRepo.getAppLastUpdateTimeMillis()
+                    val appUpdatedAt = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        updateRepo.getAppLastUpdateTimeMillis()
+                    }
                     val available = GithubUpdateHelper.isUpdateAvailable(
                         release = release,
                         appLastUpdateTimeMillis = appUpdatedAt,
                         installedTag = prefs.installedReleaseTag,
                         skippedTag = prefs.skippedReleaseTag,
-                        ignoreSkipped = manual
+                        ignoreSkipped = manual,
+                        installedVersionCode = installedCode
                     )
                     if (available) {
                         _updateState.value = UpdateUiState(
@@ -1021,23 +1534,28 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                             release = release,
                             showDialog = true,
                             statusNote = "Update ready: ${release.title}",
-                            repoSlug = slug
+                            repoSlug = slug,
+                            installedVersionCode = installedCode,
+                            installedVersionName = installedName
                         )
                     } else {
+                        val upToDateLabel = "Up to date (v$installedName)"
                         _updateState.value = UpdateUiState(
                             stage = UpdateStage.IDLE,
                             release = null,
                             showDialog = false,
-                            statusNote = "Up to date (${release.tagName})",
-                            repoSlug = slug
+                            statusNote = upToDateLabel,
+                            repoSlug = slug,
+                            installedVersionCode = installedCode,
+                            installedVersionName = installedName
                         )
                         if (manual) {
-                            _snackbarEvents.emit("You're on the latest release (${release.tagName}).")
+                            _snackbarEvents.emit("You're on the latest version (v$installedName).")
                         }
                     }
                 }
                 .onFailure { err ->
-                    val msg = err.localizedMessage ?: "Unable to reach GitHub Releases."
+                    val msg = err.localizedMessage ?: "Unable to reach update server."
                     _updateState.value = _updateState.value.copy(
                         stage = UpdateStage.IDLE,
                         statusNote = msg,
@@ -1059,6 +1577,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     fun dismissUpdateDialog(skipRelease: Boolean) {
         val rel = _updateState.value.release
+        if (rel?.mandatory == true) return
         if (skipRelease && rel != null) {
             viewModelScope.launch {
                 prefsRepo.setSkippedReleaseTag(rel.tagName)
@@ -1068,7 +1587,9 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 release = null,
                 showDialog = false,
                 statusNote = "Skipped ${rel.tagName}",
-                repoSlug = _updateState.value.repoSlug
+                repoSlug = _updateState.value.repoSlug,
+                installedVersionCode = _updateState.value.installedVersionCode,
+                installedVersionName = _updateState.value.installedVersionName
             )
         } else {
             _updateState.value = _updateState.value.copy(showDialog = false)
@@ -1077,7 +1598,9 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
 
     fun startUpdateDownload() {
         val rel = _updateState.value.release ?: return
-        if (_updateState.value.stage == UpdateStage.DOWNLOADING) return
+        if (_updateState.value.stage == UpdateStage.DOWNLOADING ||
+            _updateState.value.stage == UpdateStage.VERIFYING
+        ) return
 
         updateDownloadJob?.cancel()
         updateDownloadJob = viewModelScope.launch {
@@ -1087,7 +1610,8 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 downloadProgress = 0f,
                 downloadedBytes = 0L,
                 totalBytes = rel.apkSizeBytes,
-                errorMessage = null
+                errorMessage = null,
+                verificationNote = null
             )
 
             updateRepo.downloadApk(rel) { downloaded, total ->
@@ -1100,22 +1624,46 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     totalBytes = total
                 )
             }.onSuccess { apkFile ->
-                prefsRepo.setPendingInstall(rel.tagName, System.currentTimeMillis())
-                if (updateRepo.canRequestPackageInstalls()) {
-                    _updateState.value = _updateState.value.copy(
-                        stage = UpdateStage.READY_TO_INSTALL,
-                        downloadedApkPath = apkFile.absolutePath,
-                        downloadProgress = 1f,
-                        statusNote = "Ready to install ${rel.tagName}"
-                    )
-                    _launchActivityIntentEvent.emit(updateRepo.createInstallIntent(apkFile))
-                } else {
-                    _updateState.value = _updateState.value.copy(
-                        stage = UpdateStage.PERMISSION_REQUIRED,
-                        downloadedApkPath = apkFile.absolutePath,
-                        downloadProgress = 1f,
-                        statusNote = "Grant install permission to finish"
-                    )
+                _updateState.value = _updateState.value.copy(
+                    stage = UpdateStage.VERIFYING,
+                    downloadProgress = 1f,
+                    statusNote = "Verifying SHA-256 checksum & signing certificate…"
+                )
+
+                when (val verification = updateRepo.verifyDownloadedApk(
+                    apkFile = apkFile,
+                    expectedSha256 = rel.sha256,
+                    expectedMinVersionCode = rel.versionCode
+                )) {
+                    is ApkVerificationResult.Invalid -> {
+                        _updateState.value = _updateState.value.copy(
+                            stage = UpdateStage.ERROR,
+                            downloadedApkPath = null,
+                            errorMessage = verification.reason,
+                            statusNote = "Update verification failed"
+                        )
+                    }
+
+                    is ApkVerificationResult.Valid -> {
+                        prefsRepo.setPendingInstall(rel.tagName, System.currentTimeMillis())
+                        val shortHash = verification.sha256Hex.take(12)
+                        if (updateRepo.canRequestPackageInstalls()) {
+                            _updateState.value = _updateState.value.copy(
+                                stage = UpdateStage.READY_TO_INSTALL,
+                                downloadedApkPath = apkFile.absolutePath,
+                                verificationNote = "Verified SHA-256 ($shortHash…) & signing certificate",
+                                statusNote = "Ready to install ${rel.tagName}"
+                            )
+                            launchVerifiedInstaller(apkFile)
+                        } else {
+                            _updateState.value = _updateState.value.copy(
+                                stage = UpdateStage.PERMISSION_REQUIRED,
+                                downloadedApkPath = apkFile.absolutePath,
+                                verificationNote = "Verified SHA-256 ($shortHash…) & signing certificate",
+                                statusNote = "Grant install permission to finish"
+                            )
+                        }
+                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -1127,6 +1675,25 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun launchVerifiedInstaller(apkFile: File) {
+        _updateState.value = _updateState.value.copy(
+            stage = UpdateStage.INSTALLING,
+            statusNote = "Opening Android installer confirmation…"
+        )
+        updateRepo.commitPackageInstallerSession(apkFile)
+            .onFailure {
+                // Graceful fallback to FileProvider ACTION_VIEW installer
+                runCatching {
+                    _launchActivityIntentEvent.emit(updateRepo.createInstallIntent(apkFile))
+                }.onFailure { err ->
+                    _updateState.value = _updateState.value.copy(
+                        stage = UpdateStage.ERROR,
+                        errorMessage = err.localizedMessage ?: "Unable to start Android package installer."
+                    )
+                }
+            }
+    }
+
     fun cancelUpdateDownload() {
         updateDownloadJob?.cancel()
         updateDownloadJob = null
@@ -1135,7 +1702,8 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             stage = UpdateStage.AVAILABLE,
             downloadProgress = 0f,
             downloadedBytes = 0L,
-            showDialog = false
+            verificationNote = null,
+            showDialog = _updateState.value.release?.mandatory == true
         )
     }
 
@@ -1159,7 +1727,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         }
         if (updateRepo.canRequestPackageInstalls()) {
             viewModelScope.launch {
-                _launchActivityIntentEvent.emit(updateRepo.createInstallIntent(file))
+                launchVerifiedInstaller(file)
             }
         } else {
             _updateState.value = _updateState.value.copy(stage = UpdateStage.PERMISSION_REQUIRED)
@@ -1177,7 +1745,21 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     statusNote = "Ready to install"
                 )
                 viewModelScope.launch {
-                    _launchActivityIntentEvent.emit(updateRepo.createInstallIntent(file))
+                    launchVerifiedInstaller(file)
+                }
+                return
+            }
+        }
+
+        // Foreground interval check (every 6 hours) without spamming active dialogs
+        if (state.stage == UpdateStage.IDLE && !state.showDialog) {
+            viewModelScope.launch {
+                val prefs = prefsRepo.preferences.first()
+                if (!prefs.profile.onboardingCompleted || !prefs.autoCheckUpdates) return@launch
+                val lastCheck = prefs.lastUpdateCheckMillis ?: 0L
+                val now = System.currentTimeMillis()
+                if (now - lastCheck >= AUTO_UPDATE_INTERVAL_MILLIS) {
+                    checkForUpdates(manual = false)
                 }
             }
         }
@@ -1205,8 +1787,43 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleBleStreamPaused() = bleRepo.setStreamingPaused(!bleState.value.isStreamingPaused)
     fun toggleBleArchiveRecording() = bleRepo.setRecordingToArchive(!bleState.value.isRecordingToArchive)
 
+    // ── Sports Mode Live Tracking ─────────────────────────────────────────────
+    fun startSportSession(mode: SportModeSpec) {
+        val profile = preferences.value.profile
+        sportsTracker.startSession(
+            mode = mode,
+            weightKg = profile.weightKg,
+            heightCm = profile.heightCm
+        )
+    }
+
+    fun pauseSportSession() = sportsTracker.pauseSession()
+    fun resumeSportSession() = sportsTracker.resumeSession()
+    fun incrementSportJump() = sportsTracker.incrementManualJump(1L)
+    fun onSportsPermissionsUpdated() = sportsTracker.onPermissionsUpdated()
+
+    fun finishAndSaveSportSession() {
+        val entity = sportsTracker.finishAndBuildEntity() ?: return
+        viewModelScope.launch {
+            runCatching {
+                repo.saveTrackedWorkout(entity)
+                _snackbarEvents.emit("Saved ${entity.exerciseLabel} session (${entity.durationMinutes}m).")
+            }.onFailure { err ->
+                _snackbarEvents.emit(err.localizedMessage ?: "Could not save workout session.")
+            }
+        }
+    }
+
+    fun discardSportSession() {
+        sportsTracker.discardSession()
+        viewModelScope.launch {
+            _snackbarEvents.emit("Workout discarded.")
+        }
+    }
+
     override fun onCleared() {
         updateDownloadJob?.cancel()
+        sportsTracker.dispose()
         bleRepo.dispose()
         super.onCleared()
     }

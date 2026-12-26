@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_sleep_score_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/transparent">
+
+    <ImageView
+        android:id="@+id/widget_sleep_score_canvas"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@string/widget_sleep_score_title"
+        android:scaleType="fitCenter"
+        android:src="@drawable/widget_card_bg" />
+
+    <!-- Transparent proportional hit-targets matching the baked-in bottom dock (zero floating drift) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="4.8" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1.2"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp">
+
+            <FrameLayout
+                android:id="@+id/widget_sleep_score_nav_sleep"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.0"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/nav_sleep" />
+
+            <FrameLayout
+                android:id="@+id/widget_sleep_score_nav_vitals"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.0"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/nav_vitals" />
+
+            <FrameLayout
+                android:id="@+id/widget_sleep_score_nav_activity"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1.0"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/nav_activity" />
+
+            <FrameLayout
+                android:id="@+id/widget_sleep_score_sync_btn"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="0.6"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/widget_sync_cd" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

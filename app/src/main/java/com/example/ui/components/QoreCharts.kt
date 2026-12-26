@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -191,6 +192,8 @@ fun SpectrumBarChartCard(
     valueFormatter: (Double) -> String,
     emptyHint: String = "No synced readings in this range",
     headerSlot: (@Composable () -> Unit)? = null,
+    headlineFormatter: ((Double) -> String)? = null,
+    subtitleFormatter: ((MetricSeriesPoint) -> String)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = QoreTheme.colors
@@ -201,6 +204,12 @@ fun SpectrumBarChartCard(
     val avgVal = if (hasData) recorded.average() else null
     val defaultSelectedIdx = points.indexOfLast { it.value != null }.coerceAtLeast(-1)
     var selectedIdx by remember(points) { mutableIntStateOf(defaultSelectedIdx) }
+    val activePoint = points.getOrNull(selectedIdx)
+    val displayedHeadline = if (hasData && activePoint?.value != null && headlineFormatter != null) {
+        headlineFormatter(activePoint.value)
+    } else {
+        headlineValue
+    }
 
     FrostedGlassSurface(
         shape = RoundedCornerShape(26.dp),
@@ -210,7 +219,7 @@ fun SpectrumBarChartCard(
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             AnimatedContent(
-                targetState = Triple(title, headlineValue, deltaBadge to deltaPositive),
+                targetState = Triple(title, displayedHeadline, deltaBadge to deltaPositive),
                 transitionSpec = {
                     fadeIn(tween(180)) togetherWith fadeOut(tween(140))
                 },
@@ -315,7 +324,6 @@ fun SpectrumBarChartCard(
                     }
                 }
             } else {
-                val activePoint = points.getOrNull(selectedIdx)
                 val barTrackHeight = 104.dp
                 Box(modifier = Modifier.fillMaxWidth()) {
                     // Dashed avg reference line aligned strictly with the 104.dp bar container
@@ -385,14 +393,30 @@ fun SpectrumBarChartCard(
                                         }
                                     }
                             ) {
+                                val pillAlign = when (idx) {
+                                    0 -> Alignment.BottomStart
+                                    points.lastIndex -> Alignment.BottomEnd
+                                    else -> Alignment.BottomCenter
+                                }
                                 Box(
-                                    modifier = Modifier.height(26.dp),
-                                    contentAlignment = Alignment.BottomCenter
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(26.dp),
+                                    contentAlignment = pillAlign
                                 ) {
                                     if (isSelected && valDouble != null) {
+                                        val pillHorizontalAlign = when (idx) {
+                                            0 -> Alignment.Start
+                                            points.lastIndex -> Alignment.End
+                                            else -> Alignment.CenterHorizontally
+                                        }
                                         Surface(
                                             color = c.activePill,
-                                            shape = RoundedCornerShape(999.dp)
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.wrapContentWidth(
+                                                align = pillHorizontalAlign,
+                                                unbounded = true
+                                            )
                                         ) {
                                             Text(
                                                 text = valueFormatter(valDouble),
@@ -463,8 +487,11 @@ fun SpectrumBarChartCard(
                 if (activePoint != null && activePoint.value != null) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "${activePoint.subLabel}: ${valueFormatter(activePoint.value)}",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = subtitleFormatter?.invoke(activePoint)
+                            ?: "${activePoint.subLabel}: ${valueFormatter(activePoint.value)}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = c.inkMuted
                     )
                 }

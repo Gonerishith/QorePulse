@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -11,15 +10,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.QoreColors
@@ -27,8 +25,9 @@ import com.example.ui.theme.QoreTheme
 
 /**
  * Shared Frozen Glass (frosted matte arctic glass) styling helpers.
- * Uses native blur strictly on non-text background diffusion layers on API 31+
- * so typography and iconography always stay crisp across API 26–37.
+ * Uses pure Skia vector gradients and crisp beveled rims without expensive RenderEffect blur
+ * or custom-tinted RenderNode shadow passes so typography, iconography, and first-frame sync
+ * stay snappy across API 26–37 and software-rendered emulators.
  */
 object FrostedGlass {
 
@@ -36,12 +35,25 @@ object FrostedGlass {
     fun fillBrush(
         c: QoreColors = QoreTheme.colors,
         elevated: Boolean = false
-    ): Brush {
+    ): Brush = remember(c.glassFillTop, c.glassFillBottom, c.isDark, elevated) {
         val boost = if (elevated) 0.08f else 0f
-        return Brush.verticalGradient(
-            colors = listOf(
-                c.glassFillTop.copy(alpha = (c.glassFillTop.alpha + boost).coerceAtMost(0.95f)),
-                c.glassFillBottom.copy(alpha = (c.glassFillBottom.alpha + boost).coerceAtMost(0.92f))
+        val topAlpha = (c.glassFillTop.alpha + boost).coerceAtMost(0.96f)
+        val bottomAlpha = (c.glassFillBottom.alpha + boost).coerceAtMost(0.93f)
+        val specularTop = lerp(
+            c.glassFillTop.copy(alpha = topAlpha),
+            Color.White.copy(alpha = topAlpha),
+            if (c.isDark) 0.08f else 0.34f
+        )
+        val upperMid = lerp(
+            c.glassFillTop.copy(alpha = topAlpha),
+            c.glassFillBottom.copy(alpha = bottomAlpha),
+            0.22f
+        )
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to specularTop,
+                0.16f to upperMid,
+                1f to c.glassFillBottom.copy(alpha = bottomAlpha)
             )
         )
     }
@@ -51,8 +63,8 @@ object FrostedGlass {
         c: QoreColors = QoreTheme.colors,
         accentTint: Color? = null,
         accentAlpha: Float = 0.28f
-    ): Brush {
-        return if (accentTint != null) {
+    ): Brush = remember(c.glassRimTop, c.glassRimBottom, c.isDark, accentTint, accentAlpha) {
+        if (accentTint != null) {
             Brush.linearGradient(
                 colors = listOf(
                     accentTint.copy(alpha = if (c.isDark) accentAlpha + 0.14f else accentAlpha + 0.08f),
@@ -65,8 +77,10 @@ object FrostedGlass {
             Brush.linearGradient(
                 colors = listOf(
                     c.glassRimTop,
-                    c.glassRimTop.copy(alpha = c.glassRimTop.alpha * 0.36f),
-                    c.glassRimBottom
+                    c.glassRimTop.copy(alpha = c.glassRimTop.alpha * 0.42f),
+                    c.glassRimBottom.copy(
+                        alpha = (c.glassRimBottom.alpha + if (c.isDark) 0.04f else 0.12f).coerceAtMost(1f)
+                    )
                 )
             )
         }
@@ -77,68 +91,52 @@ object FrostedGlass {
         c: QoreColors = QoreTheme.colors,
         width: Dp = 1.dp,
         accentTint: Color? = null
-    ): BorderStroke = BorderStroke(width, rimBrush(c, accentTint))
+    ): BorderStroke {
+        val brush = rimBrush(c, accentTint)
+        return remember(width, brush) { BorderStroke(width, brush) }
+    }
 
     @Composable
-    fun sheenBrush(c: QoreColors = QoreTheme.colors): Brush = Brush.linearGradient(
-        colors = listOf(
-            c.glassSheen,
-            Color.Transparent,
-            c.glassSheen.copy(alpha = c.glassSheen.alpha * 0.30f)
-        ),
-        start = Offset(0f, 0f),
-        end = Offset(640f, 440f)
-    )
-
-    @Composable
-    fun topSpecularBrush(c: QoreColors = QoreTheme.colors): Brush = Brush.verticalGradient(
-        colorStops = arrayOf(
-            0f to Color.White.copy(alpha = if (c.isDark) 0.10f else 0.42f),
-            0.14f to Color.White.copy(alpha = if (c.isDark) 0.03f else 0.10f),
-            0.35f to Color.Transparent,
-            1f to Color.Transparent
+    fun sheenBrush(c: QoreColors = QoreTheme.colors): Brush = remember(c.glassSheen) {
+        Brush.linearGradient(
+            colors = listOf(
+                c.glassSheen,
+                Color.Transparent,
+                c.glassSheen.copy(alpha = c.glassSheen.alpha * 0.30f)
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(640f, 440f)
         )
-    )
+    }
 }
 
 /**
- * Reusable Frozen Glass card surface with soft ambient elevation, translucent frosted fill,
- * subtle diagonal ice sheen, and crisp top-to-bottom beveled rim highlight.
+ * Reusable Frozen Glass card surface with translucent frosted fill, built-in top specular
+ * highlight, subtle diagonal ice sheen, and crisp beveled rim highlight.
  */
 @Composable
 fun FrostedGlassSurface(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(24.dp),
     borderWidth: Dp = 1.dp,
-    elevation: Dp = 8.dp,
+    @Suppress("UNUSED_PARAMETER") elevation: Dp = 8.dp,
     elevated: Boolean = false,
     accentTint: Color? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val c = QoreTheme.colors
-    val shadowColor = if (c.isDark) {
-        Color.Black.copy(alpha = 0.46f)
-    } else {
-        Color(0xFF334155).copy(alpha = 0.10f)
-    }
 
     Surface(
         color = Color.Transparent,
         shape = shape,
         border = FrostedGlass.border(c = c, width = borderWidth, accentTint = accentTint),
-        modifier = modifier.shadow(
-            elevation = elevation,
-            shape = shape,
-            ambientColor = shadowColor,
-            spotColor = shadowColor
-        )
+        modifier = modifier
     ) {
         Box(
             modifier = Modifier
                 .clip(shape)
                 .background(FrostedGlass.fillBrush(c = c, elevated = elevated))
                 .background(FrostedGlass.sheenBrush(c = c))
-                .background(FrostedGlass.topSpecularBrush(c = c))
         ) {
             content()
         }
@@ -157,12 +155,12 @@ fun Modifier.frostedGlassFill(
     return this
         .background(FrostedGlass.fillBrush(c = c, elevated = elevated))
         .background(FrostedGlass.sheenBrush(c = c))
-        .background(FrostedGlass.topSpecularBrush(c = c))
 }
 
 /**
  * Soft diffused arctic mist backdrop drawn behind top headers and cards so Frozen Glass
- * panels visibly float over cool blurred light without any neon/purple aurora gradients.
+ * panels visibly float over cool diffused light without any expensive unbounded GPU blur
+ * passes that can stall RenderThread and trigger SurfaceSyncGroup timeouts.
  */
 @Composable
 fun FrostedAmbientBackdrop(
@@ -170,88 +168,87 @@ fun FrostedAmbientBackdrop(
     height: Dp = 260.dp
 ) {
     val c = QoreTheme.colors
-    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(
-            radius = 72.dp,
-            edgeTreatment = BlurredEdgeTreatment.Unbounded
-        )
-    } else {
-        Modifier
-    }
 
-    Box(
+    Canvas(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .then(blurModifier)
     ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(height)
-        ) {
-            val w = size.width
-            val h = size.height
+        val w = size.width
+        val h = size.height
 
-            // Soft cool slate-blue upper left frost cloud
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.72f else 0.85f),
-                        0.55f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.30f else 0.36f),
-                        1f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.14f, h * 0.14f),
-                    radius = w * 0.62f
+        // Soft cool slate-blue upper left frost cloud
+        val rA = w * 0.78f
+        val cA = Offset(w * 0.14f, h * 0.12f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.56f else 0.68f),
+                    0.28f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.38f else 0.46f),
+                    0.55f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.18f else 0.22f),
+                    0.80f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.06f else 0.08f),
+                    1f to Color.Transparent
                 ),
-                radius = w * 0.62f,
-                center = Offset(w * 0.14f, h * 0.14f)
-            )
+                center = cA,
+                radius = rA
+            ),
+            radius = rA,
+            center = cA
+        )
 
-            // Crisp glacial mist cloud upper right
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.62f else 0.78f),
-                        0.55f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.25f else 0.32f),
-                        1f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.88f, h * 0.24f),
-                    radius = w * 0.56f
+        // Crisp glacial mist cloud upper right
+        val rB = w * 0.72f
+        val cB = Offset(w * 0.88f, h * 0.22f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.48f else 0.62f),
+                    0.28f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.32f else 0.42f),
+                    0.56f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.14f else 0.18f),
+                    0.82f to c.ambientFrostB.copy(alpha = if (c.isDark) 0.04f else 0.06f),
+                    1f to Color.Transparent
                 ),
-                radius = w * 0.56f,
-                center = Offset(w * 0.88f, h * 0.24f)
-            )
+                center = cB,
+                radius = rB
+            ),
+            radius = rB,
+            center = cB
+        )
 
-            // Subtle mineral teal depth mid-center so glass surfaces refract cool light
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.42f else 0.50f),
-                        0.55f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.16f else 0.20f),
-                        1f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.48f, h * 0.54f),
-                    radius = w * 0.54f
+        // Subtle mineral teal depth mid-center so glass surfaces refract cool light
+        val rC = w * 0.68f
+        val cC = Offset(w * 0.48f, h * 0.54f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.32f else 0.38f),
+                    0.32f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.20f else 0.24f),
+                    0.60f to c.ambientFrostC.copy(alpha = if (c.isDark) 0.08f else 0.10f),
+                    1f to Color.Transparent
                 ),
-                radius = w * 0.54f,
-                center = Offset(w * 0.48f, h * 0.54f)
-            )
+                center = cC,
+                radius = rC
+            ),
+            radius = rC,
+            center = cC
+        )
 
-            // Soft feathered lower-right mist so deeper scroll cards still float on frosted light
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.36f else 0.45f),
-                        0.60f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.12f else 0.15f),
-                        1f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.78f, h * 0.78f),
-                    radius = w * 0.48f
+        // Soft feathered lower-right mist so deeper scroll cards still float on frosted light
+        val rD = w * 0.62f
+        val cD = Offset(w * 0.78f, h * 0.78f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.28f else 0.35f),
+                    0.35f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.16f else 0.20f),
+                    0.66f to c.ambientFrostA.copy(alpha = if (c.isDark) 0.06f else 0.08f),
+                    1f to Color.Transparent
                 ),
-                radius = w * 0.48f,
-                center = Offset(w * 0.78f, h * 0.78f)
-            )
-        }
+                center = cD,
+                radius = rD
+            ),
+            radius = rD,
+            center = cD
+        )
     }
 }

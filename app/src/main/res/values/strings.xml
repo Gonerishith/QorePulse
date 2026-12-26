@@ -33,6 +33,12 @@
     <string name="widget_summary_desc">At-a-glance Steps, Sleep, Resting HR, and HRV/SpO₂ from Health Connect.</string>
     <string name="widget_sleep_vitals_title">QorePulse Sleep &amp; Vitals</string>
     <string name="widget_sleep_vitals_desc">Compact bar showing latest sleep duration alongside Resting HR and HRV/SpO₂.</string>
+    <string name="widget_sleep_score_title">QorePulse Sleep Score</string>
+    <string name="widget_sleep_score_desc">Liquid glass semicircle sleep score dial with quality, restorative ratio, time slept, and quick tabs.</string>
+    <string name="widget_heart_rate_title">QorePulse Heart Rate</string>
+    <string name="widget_heart_rate_desc">Split-glass heart rate card showing your latest BPM plus weekly and monthly averages.</string>
+    <string name="widget_summary_calories_cd">Active Calories</string>
+    <string name="widget_summary_recovery_cd">SpO₂ or Steps</string>
     <string name="widget_steps_label">Steps</string>
     <string name="widget_rest_hr_label">Rest HR</string>
     <string name="widget_recovery_label">HRV · SpO₂</string>

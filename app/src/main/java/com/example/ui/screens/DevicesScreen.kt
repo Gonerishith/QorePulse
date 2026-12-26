@@ -35,11 +35,8 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Schedule
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,9 +65,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.widget.DailySummaryWidgetProvider
-import com.example.widget.SleepVitalsWidgetProvider
-import com.example.widget.StepsWidgetProvider
 import com.example.data.ble.BleConnectionStatus
 import com.example.data.ble.BleUiState
 import com.example.data.ble.ScannedBleDevice
@@ -133,6 +127,7 @@ fun DevicesScreen(
     onToggleNotifications: (Boolean) -> Unit,
     onToggleNotifyGoal: (Boolean) -> Unit,
     onToggleNotifySync: (Boolean) -> Unit,
+    onToggleNotifyAiCoach: (Boolean) -> Unit = {},
     updateState: UpdateUiState,
     onSaveGithubRepo: (String) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
@@ -144,8 +139,8 @@ fun DevicesScreen(
 ) {
     val c = QoreTheme.colors
     val haptics = rememberQoreHaptics()
-    var showClearDialog by remember { mutableStateOf(false) }
     var hideUnnamedBle by remember { mutableStateOf(true) }
+    var showBleDevicesAfterRefresh by remember { mutableStateOf(false) }
     var manualMacInput by remember { mutableStateOf("") }
     var githubRepoInput by remember(preferences.githubRepoSlug) {
         mutableStateOf(preferences.githubRepoSlug)
@@ -551,7 +546,7 @@ fun DevicesScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(
-                                        text = "BLE GATT Inspector",
+                                        text = "Bluetooth Pairing",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = c.ink
                                     )
@@ -618,7 +613,12 @@ fun DevicesScreen(
                         OutlinedButton(
                             onClick = {
                                 haptics.tick()
-                                if (bleState.isScanning) onStopBleScan() else onScanBle()
+                                if (bleState.isScanning) {
+                                    onStopBleScan()
+                                } else {
+                                    showBleDevicesAfterRefresh = true
+                                    onScanBle()
+                                }
                             },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
@@ -707,42 +707,13 @@ fun DevicesScreen(
                                     color = c.inkMuted
                                 )
                             }
-
-                            if (bleState.discoveredServices.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "Discovered GATT services (${bleState.discoveredServices.size})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = c.ink
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                bleState.discoveredServices.forEach { svc ->
-                                    Surface(
-                                        color = c.ghostTrack.copy(alpha = 0.6f),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 3.dp)
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
-                                            Text(
-                                                text = "${svc.name} (${svc.uuid})",
-                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                                color = c.ink
-                                            )
-                                            Text(
-                                                text = "${svc.characteristics.size} characteristic(s): " +
-                                                    svc.characteristics.take(3).joinToString(", ") { it.uuid },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = c.inkMuted
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
 
-                        // Connected & Paired devices (finds PBL Qore 2 even while connected to the official app)
+                        // Connected & Paired devices (hidden after pairing until user taps Refresh)
+                        val hasPairedOrConnected = bleState.connectionStatus == BleConnectionStatus.CONNECTED ||
+                            bleState.knownDevices.isNotEmpty()
+                        val shouldShowBleLists = !hasPairedOrConnected || showBleDevicesAfterRefresh || bleState.isScanning
+
                         Spacer(modifier = Modifier.height(14.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -750,13 +721,18 @@ fun DevicesScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Connected & Paired (${bleState.knownDevices.size})",
+                                text = if (shouldShowBleLists) {
+                                    "Connected & Paired (${bleState.knownDevices.size})"
+                                } else {
+                                    "Paired device ready"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = c.ink
                             )
                             TextButton(
                                 onClick = {
                                     haptics.tick()
+                                    showBleDevicesAfterRefresh = true
                                     onRefreshBleKnown()
                                 },
                                 modifier = Modifier.testTag("ble_refresh_known_btn")
@@ -768,7 +744,13 @@ fun DevicesScreen(
                                 )
                             }
                         }
-                        if (bleState.knownDevices.isEmpty()) {
+                        if (!shouldShowBleLists) {
+                            Text(
+                                text = "Device paired. Tap Refresh to view or switch Bluetooth devices.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.inkMuted
+                            )
+                        } else if (bleState.knownDevices.isEmpty()) {
                             Text(
                                 text = "Tap Refresh after granting Bluetooth permission to list devices already connected or paired to your phone.",
                                 style = MaterialTheme.typography.labelSmall,
@@ -827,7 +809,7 @@ fun DevicesScreen(
                         }
 
                         // Nearby scanned devices list
-                        if (bleState.scannedDevices.isNotEmpty()) {
+                        if (shouldShowBleLists && bleState.scannedDevices.isNotEmpty()) {
                             val filteredNearby = if (hideUnnamedBle) {
                                 bleState.scannedDevices.filter {
                                     it.name != "Unnamed BLE Device" || it.isLikelyPebble
@@ -1089,117 +1071,33 @@ fun DevicesScreen(
                                     modifier = Modifier.testTag("devices_notify_goal_switch")
                                 )
                             }
-                        }
-                    }
-                }
-            }
-
-            // ── Home Screen Widgets ───────────────────────────────────────────
-            item {
-                val context = LocalContext.current
-                val widgetManager = remember(context) { AppWidgetManager.getInstance(context) }
-                val canPin = remember(widgetManager) {
-                    widgetManager?.isRequestPinAppWidgetSupported == true
-                }
-                var pinFeedback by remember { mutableStateOf<String?>(null) }
-
-                FrostedGlassSurface(
-                    shape = RoundedCornerShape(26.dp),
-                    borderWidth = 1.dp,
-                    elevation = 7.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(AccentSteps.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Widgets,
-                                    contentDescription = null,
-                                    tint = AccentSteps,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Home Screen Widgets",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = c.ink
-                                )
-                                Text(
-                                    text = if (canPin) "Tap Add to pin a widget to your launcher"
-                                    else "Long-press your home screen and choose Widgets → QorePulse",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.inkMuted
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        val widgetEntries = listOf(
-                            Triple("Steps & Goal (2×2)", "Steps, goal progress bar, kcal & distance", StepsWidgetProvider::class.java),
-                            Triple("Daily Summary (4×2)", "Steps, Sleep, Rest HR, and HRV · SpO₂ grid", DailySummaryWidgetProvider::class.java),
-                            Triple("Sleep & Vitals (4×1)", "Compact latest sleep + heart metrics bar", SleepVitalsWidgetProvider::class.java)
-                        )
-                        widgetEntries.forEachIndexed { idx, (title, desc, providerCls) ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    color = c.outline.copy(alpha = 0.45f),
-                                    modifier = Modifier.padding(vertical = 8.dp)
-                                )
-                            }
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
-                                    Text(desc, style = MaterialTheme.typography.bodySmall, color = c.inkMuted)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("AI Coach health & food insights", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                                    Text(
+                                        text = "Personalized coaching after background sync",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = c.inkMuted
+                                    )
                                 }
-                                if (canPin) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            haptics.confirm()
-                                            val ok = runCatching {
-                                                widgetManager?.requestPinAppWidget(
-                                                    ComponentName(context, providerCls),
-                                                    null,
-                                                    null
-                                                ) == true
-                                            }.getOrDefault(false)
-                                            pinFeedback = if (ok) {
-                                                "Launcher prompt opened for $title."
-                                            } else {
-                                                "Long-press your home screen to add $title."
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("pin_widget_${idx}")
-                                    ) {
-                                        Text("Add", color = c.ink)
-                                    }
-                                }
+                                Switch(
+                                    checked = preferences.notifyAiCoach,
+                                    onCheckedChange = {
+                                        haptics.tick()
+                                        onToggleNotifyAiCoach(it)
+                                    },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = c.onActivePill,
+                                        checkedTrackColor = AccentEmerald
+                                    ),
+                                    modifier = Modifier.testTag("devices_notify_ai_coach_switch")
+                                )
                             }
-                        }
-
-                        if (!pinFeedback.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = pinFeedback!!,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AccentEmerald
-                            )
                         }
                     }
                 }
@@ -1350,8 +1248,8 @@ fun DevicesScreen(
                                 shape = RoundedCornerShape(999.dp)
                             ) {
                                 Text(
-                                    text = preferences.installedReleaseTag ?: "v${BuildConfig.VERSION_NAME}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = c.inkMuted,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
@@ -1359,13 +1257,11 @@ fun DevicesScreen(
                         }
                         val updateSubtitle = when {
                             !updateState.statusNote.isNullOrBlank() -> updateState.statusNote!!
-                            preferences.githubRepoSlug.isBlank() ->
-                                "Set your GitHub repo (owner/repo) once to get automatic APK update pop-ups"
                             preferences.lastUpdateCheckMillis != null -> {
                                 val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
                                 "Last checked ${fmt.format(Date(preferences.lastUpdateCheckMillis))}"
                             }
-                            else -> "Checks ${preferences.githubRepoSlug} GitHub Releases"
+                            else -> "Checks ${preferences.githubRepoSlug} for signed updates"
                         }
                         Text(
                             text = updateSubtitle,
@@ -1385,7 +1281,7 @@ fun DevicesScreen(
                             OutlinedTextField(
                                 value = githubRepoInput,
                                 onValueChange = { githubRepoInput = it },
-                                placeholder = { Text("owner/QorePulse") },
+                                placeholder = { Text("Gonerishith/QorePulse-Updates") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -1486,139 +1382,6 @@ fun DevicesScreen(
                 }
             }
 
-            // ── Backup Export (CSV & JSON via SAF) ────────────────────────────
-            item {
-                AuroraActionBanner(
-                    icon = Icons.Rounded.Download,
-                    message = "Export your entire local Room health archive as portable CSV.",
-                    actionLabel = "CSV",
-                    onAction = onExportCsv,
-                    actionTestTag = "export_csv_btn"
-                )
-            }
-            item {
-                FrostedGlassSurface(
-                    shape = RoundedCornerShape(24.dp),
-                    borderWidth = 1.dp,
-                    elevation = 6.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                haptics.confirm()
-                                onExportJson()
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("export_json_btn")
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp), tint = c.ink)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Export JSON", color = c.ink)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                haptics.tick()
-                                showClearDialog = true
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, AccentHeart.copy(alpha = 0.45f)),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("clear_archive_btn")
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp), tint = AccentHeart)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Clear archive", color = AccentHeart)
-                        }
-                    }
-                }
-            }
-
-            // ── Recent Sync Log ───────────────────────────────────────────────
-            if (recentLogs.isNotEmpty()) {
-                item {
-                    val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
-                    FrostedGlassSurface(
-                        shape = RoundedCornerShape(24.dp),
-                        borderWidth = 1.dp,
-                        elevation = 6.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
-                            Text(
-                                text = "Sync history",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.ink
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            recentLogs.take(6).forEachIndexed { idx, log ->
-                                if (idx > 0) HorizontalDivider(color = c.outline.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 8.dp))
-                                Column {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = log.status,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
-                                            color = if (log.status == "SUCCESS") AccentEmerald else c.inkMuted
-                                        )
-                                        Text(
-                                            text = fmt.format(Date(log.finishedAtMillis)),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = c.inkMuted
-                                        )
-                                    }
-                                    Text(
-                                        text = log.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.inkMuted
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
-    }
-
-    if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { Text("Clear local archive?") },
-            text = {
-                Text("This removes all locally archived activity, sleep, vital samples, and sync logs from QorePulse. Records inside Health Connect remain untouched.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        haptics.confirm()
-                        showClearDialog = false
-                        onClearArchive()
-                    }
-                ) {
-                    Text("Clear", color = AccentHeart)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    haptics.tick()
-                    showClearDialog = false
-                }) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 }

@@ -1,0 +1,370 @@
+package com.example.data.ai
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+data class FoodSuggestion(
+    val mealTiming: String,
+    val foodName: String,
+    val portionNote: String,
+    val benefitReason: String
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("mealTiming", mealTiming)
+        put("foodName", foodName)
+        put("portionNote", portionNote)
+        put("benefitReason", benefitReason)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): FoodSuggestion? {
+            val name = obj.optString("foodName").trim()
+            if (name.isEmpty()) return null
+            return FoodSuggestion(
+                mealTiming = obj.optString("mealTiming").trim().ifEmpty { "Daily" },
+                foodName = name,
+                portionNote = obj.optString("portionNote").trim().ifEmpty { "1 serving" },
+                benefitReason = obj.optString("benefitReason").trim()
+            )
+        }
+    }
+}
+
+data class AiCoachContextMetrics(
+    val userName: String,
+    val age: Int,
+    val sexLabel: String,
+    val bmi: Double,
+    val fitnessFocus: String,
+    val stepsToday: Long?,
+    val stepGoal: Int,
+    val activeCaloriesKcal: Double?,
+    val totalCaloriesKcal: Double?,
+    val distanceKm: Double?,
+    val recentWorkoutsSummary: List<String>,
+    val latestHeartRateBpm: Double?,
+    val restingHrBpm: Double?,
+    val isRestingHrFromSleep: Boolean,
+    val hrvMs: Double?,
+    val spo2Percent: Double?,
+    val bodyTempCelsius: Double?,
+    val skinTempDeltaCelsius: Double?,
+    val respiratoryRateBrpm: Double?,
+    val latestSleepDateIso: String?,
+    val latestSleepMinutes: Int?,
+    val sleepGoalMinutes: Int,
+    val sleepScore: Int?,
+    val deepSleepMinutes: Int?,
+    val lightSleepMinutes: Int?,
+    val remSleepMinutes: Int?,
+    val awakeSleepMinutes: Int?,
+    val overnightHrBpm: Double?,
+    val overnightSpO2Percent: Double?,
+    val overnightHrvMs: Double?,
+    val avg7DaySteps: Long?,
+    val avg7DaySleepMinutes: Int?,
+    val recordedSignalCount: Int
+) {
+    val hasEnoughData: Boolean
+        get() = recordedSignalCount > 0
+}
+
+data class AiCoachBriefing(
+    val id: String,
+    val generatedAtMillis: Long,
+    val generatedDateIso: String,
+    val trigger: String,
+    val modelUsed: String,
+    val greeting: String,
+    val notificationTitle: String,
+    val notificationMessage: String,
+    val headline: String,
+    val healthInsight: String,
+    val activityAdvice: String,
+    val nutritionSummary: String,
+    val suggestedFoods: List<FoodSuggestion>,
+    val metricsSnapshotNote: String
+) {
+    fun toJson(): String = JSONObject().apply {
+        put("id", id)
+        put("generatedAtMillis", generatedAtMillis)
+        put("generatedDateIso", generatedDateIso)
+        put("trigger", trigger)
+        put("modelUsed", modelUsed)
+        put("greeting", greeting)
+        put("notificationTitle", notificationTitle)
+        put("notificationMessage", notificationMessage)
+        put("headline", headline)
+        put("healthInsight", healthInsight)
+        put("activityAdvice", activityAdvice)
+        put("nutritionSummary", nutritionSummary)
+        put("metricsSnapshotNote", metricsSnapshotNote)
+        put("suggestedFoods", JSONArray().apply {
+            suggestedFoods.forEach { put(it.toJsonObject()) }
+        })
+    }.toString()
+
+    fun formatForAnalysisCard(): String {
+        val sb = StringBuilder()
+        sb.append(greeting).append(" — ").append(headline)
+        if (healthInsight.isNotBlank()) {
+            sb.append("\n\n").append(healthInsight)
+        }
+        if (activityAdvice.isNotBlank()) {
+            sb.append("\n\nActivity: ").append(activityAdvice)
+        }
+        if (nutritionSummary.isNotBlank()) {
+            sb.append("\n\nNutrition: ").append(nutritionSummary)
+        }
+        if (suggestedFoods.isNotEmpty()) {
+            sb.append("\n\nSuggested foods:")
+            suggestedFoods.take(4).forEach { food ->
+                sb.append("\n• ").append(food.mealTiming).append(": ")
+                    .append(food.foodName)
+                if (food.portionNote.isNotBlank()) {
+                    sb.append(" (").append(food.portionNote).append(")")
+                }
+                if (food.benefitReason.isNotBlank()) {
+                    sb.append(" — ").append(food.benefitReason)
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    fun formatForExpandedNotification(): String {
+        val sb = StringBuilder()
+        sb.append(notificationMessage)
+        if (activityAdvice.isNotBlank()) {
+            sb.append("\n\nActivity: ").append(activityAdvice)
+        }
+        if (suggestedFoods.isNotEmpty()) {
+            val topFoods = suggestedFoods.take(3).joinToString(" · ") {
+                "${it.mealTiming}: ${it.foodName}"
+            }
+            sb.append("\n\nFood picks: ").append(topFoods)
+        }
+        return sb.toString()
+    }
+
+    fun formattedGeneratedTime(): String {
+        val fmt = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.getDefault())
+        return Instant.ofEpochMilli(generatedAtMillis)
+            .atZone(ZoneId.systemDefault())
+            .format(fmt)
+    }
+
+    companion object {
+        fun fromJson(raw: String?): AiCoachBriefing? {
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                val obj = JSONObject(raw)
+                val foodsArr = obj.optJSONArray("suggestedFoods") ?: JSONArray()
+                val foods = buildList {
+                    for (i in 0 until foodsArr.length()) {
+                        val item = foodsArr.optJSONObject(i) ?: continue
+                        FoodSuggestion.fromJsonObject(item)?.let { add(it) }
+                    }
+                }
+                AiCoachBriefing(
+                    id = obj.optString("id").ifBlank { "coach_cached" },
+                    generatedAtMillis = obj.optLong("generatedAtMillis", 0L),
+                    generatedDateIso = obj.optString("generatedDateIso"),
+                    trigger = obj.optString("trigger", "app_open"),
+                    modelUsed = obj.optString("modelUsed"),
+                    greeting = obj.optString("greeting").ifBlank { "Hello" },
+                    notificationTitle = obj.optString("notificationTitle"),
+                    notificationMessage = obj.optString("notificationMessage"),
+                    headline = obj.optString("headline"),
+                    healthInsight = obj.optString("healthInsight"),
+                    activityAdvice = obj.optString("activityAdvice"),
+                    nutritionSummary = obj.optString("nutritionSummary"),
+                    suggestedFoods = foods,
+                    metricsSnapshotNote = obj.optString("metricsSnapshotNote")
+                )
+            }.getOrNull()
+        }
+    }
+}
+
+enum class AiCoachStatus {
+    IDLE,
+    LOADING,
+    READY,
+    MISSING_API_KEY,
+    INSUFFICIENT_DATA,
+    ERROR
+}
+
+data class AiCoachQuickPrompt(
+    val id: String,
+    val label: String,
+    val prompt: String
+)
+
+object AiCoachQuickPrompts {
+    val defaults: List<AiCoachQuickPrompt> = listOf(
+        AiCoachQuickPrompt(
+            id = "plan_tomorrow",
+            label = "Plan tomorrow",
+            prompt = "Create a concise plan for tomorrow (activity/steps target, sleep bedtime cue, and 2-3 simple food choices) based on my latest synced sleep, steps, workouts, HR, HRV, SpO2, and temperature."
+        ),
+        AiCoachQuickPrompt(
+            id = "twenty_min_today",
+            label = "Only 20 min today",
+            prompt = "I only have 20 minutes to move today. Based on my current sleep, resting HR, HRV, SpO2, and recent workouts, suggest the best 20-minute session plus one quick recovery snack or drink."
+        ),
+        AiCoachQuickPrompt(
+            id = "weight_stuck",
+            label = "Weight stuck?",
+            prompt = "Give me practical, realistic advice if my weight progress feels stuck, using my BMI, daily steps, calories burned, workouts, sleep, and suggesting simple whole-food swaps."
+        ),
+        AiCoachQuickPrompt(
+            id = "what_to_eat",
+            label = "What to eat?",
+            prompt = "Suggest the best whole foods, meals, and hydration for me right now based on my latest sleep, activity load, heart rate, HRV, SpO2, and temperature."
+        ),
+        AiCoachQuickPrompt(
+            id = "sleep_fix",
+            label = "Sleep fix",
+            prompt = "Analyze my latest sleep duration, sleep stages, and overnight vitals. Give me 2-3 quick things to do tonight—including an evening food or drink tip—to sleep better."
+        ),
+        AiCoachQuickPrompt(
+            id = "recovery_check",
+            label = "Recovery check",
+            prompt = "Give me a quick recovery check summarizing how ready my body is today using my resting HR, HRV, SpO2, body/skin temperature, and sleep."
+        )
+    )
+}
+
+enum class AiCoachFeedback {
+    UP,
+    DOWN
+}
+
+data class AiCoachChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val promptLabel: String? = null,
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val feedback: AiCoachFeedback? = null
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("isUser", isUser)
+        put("text", text)
+        if (!promptLabel.isNullOrBlank()) put("promptLabel", promptLabel)
+        put("timestampMillis", timestampMillis)
+        if (feedback != null) put("feedback", feedback.name)
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): AiCoachChatMessage? {
+            val id = obj.optString("id").trim()
+            val text = obj.optString("text")
+            if (id.isEmpty() || text.isBlank()) return null
+            val fb = obj.optString("feedback").takeIf { it.isNotBlank() }?.let {
+                runCatching { AiCoachFeedback.valueOf(it) }.getOrNull()
+            }
+            return AiCoachChatMessage(
+                id = id,
+                isUser = obj.optBoolean("isUser", false),
+                text = text,
+                promptLabel = obj.optString("promptLabel").takeIf { it.isNotBlank() },
+                timestampMillis = obj.optLong("timestampMillis", 0L),
+                feedback = fb
+            )
+        }
+    }
+}
+
+data class AiCoachChatSession(
+    val id: String,
+    val title: String,
+    val createdAtMillis: Long,
+    val updatedAtMillis: Long,
+    val messages: List<AiCoachChatMessage>
+) {
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("createdAtMillis", createdAtMillis)
+        put("updatedAtMillis", updatedAtMillis)
+        put("messages", JSONArray().apply {
+            messages.forEach { put(it.toJsonObject()) }
+        })
+    }
+
+    companion object {
+        fun fromJsonObject(obj: JSONObject): AiCoachChatSession? {
+            val id = obj.optString("id").trim()
+            if (id.isEmpty()) return null
+            val arr = obj.optJSONArray("messages") ?: JSONArray()
+            val msgs = buildList {
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    AiCoachChatMessage.fromJsonObject(m)?.let { add(it) }
+                }
+            }
+            return AiCoachChatSession(
+                id = id,
+                title = obj.optString("title").trim().ifEmpty { "Coach chat" },
+                createdAtMillis = obj.optLong("createdAtMillis", 0L),
+                updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
+                messages = msgs
+            )
+        }
+    }
+}
+
+data class AiCoachReply(
+    val promptLabel: String,
+    val question: String,
+    val answer: String,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+data class AiCoachUiState(
+    val status: AiCoachStatus = AiCoachStatus.IDLE,
+    val briefing: AiCoachBriefing? = null,
+    val statusMessage: String? = null,
+    val isRefreshing: Boolean = false,
+    val isAsking: Boolean = false,
+    val activeReply: AiCoachReply? = null,
+    val askError: String? = null,
+    val isApiKeyConfigured: Boolean = false,
+    val activeSessionId: String? = null,
+    val activeMessages: List<AiCoachChatMessage> = emptyList(),
+    val chatSessions: List<AiCoachChatSession> = emptyList()
+)
+
+sealed interface AiCoachGenerationResult {
+    data class Success(val briefing: AiCoachBriefing, val isFreshlyGenerated: Boolean) : AiCoachGenerationResult
+    data object MissingApiKey : AiCoachGenerationResult
+    data object InsufficientData : AiCoachGenerationResult
+    data class Error(val message: String) : AiCoachGenerationResult
+}
+
+sealed interface AiCoachAskResult {
+    data class Success(val reply: AiCoachReply) : AiCoachAskResult
+    data object MissingApiKey : AiCoachAskResult
+    data class Error(val message: String) : AiCoachAskResult
+}
+
+internal fun formatMinutesShort(minutes: Int?): String {
+    if (minutes == null) return "not recorded"
+    val h = minutes / 60
+    val m = minutes % 60
+    return "${h}h ${m}m"
+}
+
+internal fun formatDoubleRounded(value: Double?, suffix: String = ""): String {
+    if (value == null) return "not recorded"
+    return "${value.roundToInt()}$suffix"
+}

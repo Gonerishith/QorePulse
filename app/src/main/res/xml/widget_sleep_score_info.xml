@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:description="@string/widget_sleep_score_desc"
+    android:initialLayout="@layout/widget_sleep_score"
+    android:previewImage="@drawable/widget_preview_sleep_score"
+    android:previewLayout="@layout/widget_preview_sleep_score"
+    android:minWidth="260dp"
+    android:minHeight="202dp"
+    android:minResizeWidth="220dp"
+    android:minResizeHeight="170dp"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellWidth="4"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen"
+    tools:targetApi="s" />
