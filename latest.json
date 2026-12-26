@@ -1,0 +1,11 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "tagName": "v1.1.0",
+  "downloadUrl": "https://github.com/Gonerishith/QorePulse/releases/download/v1.1.0/QorePulse-v1.1.0-b2.apk",
+  "sha256": "345adc7896a1080db48f9e95647d5ae6b864e9fd520e2516a4f2945b7b620222",
+  "sizeBytes": 29753500,
+  "releaseNotes": "QorePulse v1.1.0 – First permanent-signed release.  Includes Android improvements, automatic update support, and local data storage.",
+  "mandatory": false,
+  "publishedAt": "2026-12-26T20:08:36Z"
+}
