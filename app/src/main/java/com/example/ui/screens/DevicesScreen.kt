@@ -76,9 +76,11 @@ import com.example.data.model.HealthConnectAvailability
 import com.example.data.model.ProfileMetrics
 import com.example.data.model.UnitSystem
 import com.example.BuildConfig
+import com.example.data.ai.AiCoachConfigUiState
 import com.example.data.prefs.AppPreferences
 import com.example.data.update.UpdateStage
 import com.example.data.update.UpdateUiState
+import com.example.ui.components.AiCoachSettingsSection
 import com.example.ui.components.AuroraActionBanner
 import com.example.ui.components.AuroraHeaderWash
 import com.example.ui.components.FrostedGlassSurface
@@ -128,6 +130,11 @@ fun DevicesScreen(
     onToggleNotifyGoal: (Boolean) -> Unit,
     onToggleNotifySync: (Boolean) -> Unit,
     onToggleNotifyAiCoach: (Boolean) -> Unit = {},
+    aiCoachConfigState: AiCoachConfigUiState = AiCoachConfigUiState(),
+    onSaveAiCoachApiKey: (CharArray) -> Unit = {},
+    onTestAiCoachConnection: () -> Unit = {},
+    onRemoveAiCoachApiKey: () -> Unit = {},
+    onManageAiCoachConsent: () -> Unit = {},
     updateState: UpdateUiState,
     onSaveGithubRepo: (String) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
@@ -1101,6 +1108,17 @@ fun DevicesScreen(
                         }
                     }
                 }
+            }
+
+            // ── AI Coach API Configuration (BYOK + Android Keystore) ─────────
+            item {
+                AiCoachSettingsSection(
+                    configState = aiCoachConfigState,
+                    onSaveApiKey = onSaveAiCoachApiKey,
+                    onTestConnection = onTestAiCoachConnection,
+                    onRemoveApiKey = onRemoveAiCoachApiKey,
+                    onManageConsent = onManageAiCoachConsent
+                )
             }
 
             // ── Settings (Appearance, Units & Manual Sync) ────────────────────

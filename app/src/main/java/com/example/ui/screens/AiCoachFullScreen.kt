@@ -565,7 +565,13 @@ fun AiCoachFullScreen(
                             )
                         } else if (!coachState.isApiKeyConfigured) {
                             Text(
-                                text = "Add OPENROUTER_API_KEY in AI Studio Secrets to chat with free OpenRouter models.",
+                                text = com.example.data.ai.AiCoachCopy.MISSING_API_KEY_MESSAGE,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CoachMuted
+                            )
+                        } else if (!coachState.consentAccepted) {
+                            Text(
+                                text = "Send a message to review & allow OpenRouter data sharing.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CoachMuted
                             )

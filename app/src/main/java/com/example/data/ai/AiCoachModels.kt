@@ -197,6 +197,8 @@ enum class AiCoachStatus {
     LOADING,
     READY,
     MISSING_API_KEY,
+    CONSENT_REQUIRED,
+    KEY_ERROR,
     INSUFFICIENT_DATA,
     ERROR
 }
@@ -330,6 +332,21 @@ data class AiCoachReply(
     val timestampMillis: Long = System.currentTimeMillis()
 )
 
+data class AiCoachConfigUiState(
+    val storageStatus: ApiKeyStorageStatus = ApiKeyStorageStatus.NOT_CONFIGURED,
+    val connectionStatus: AiCoachConnectionStatus = AiCoachConnectionStatus.NOT_CONFIGURED,
+    val statusDetail: String? = null,
+    val isTesting: Boolean = false,
+    val consentAccepted: Boolean = false,
+    val consentUpdatedMillis: Long? = null,
+    val errorMessage: String? = null,
+    val infoMessage: String? = null,
+    val saveRevision: Int = 0
+) {
+    val isKeyStored: Boolean
+        get() = storageStatus == ApiKeyStorageStatus.CONFIGURED
+}
+
 data class AiCoachUiState(
     val status: AiCoachStatus = AiCoachStatus.IDLE,
     val briefing: AiCoachBriefing? = null,
@@ -339,6 +356,7 @@ data class AiCoachUiState(
     val activeReply: AiCoachReply? = null,
     val askError: String? = null,
     val isApiKeyConfigured: Boolean = false,
+    val consentAccepted: Boolean = false,
     val activeSessionId: String? = null,
     val activeMessages: List<AiCoachChatMessage> = emptyList(),
     val chatSessions: List<AiCoachChatSession> = emptyList()
@@ -347,6 +365,8 @@ data class AiCoachUiState(
 sealed interface AiCoachGenerationResult {
     data class Success(val briefing: AiCoachBriefing, val isFreshlyGenerated: Boolean) : AiCoachGenerationResult
     data object MissingApiKey : AiCoachGenerationResult
+    data object ConsentRequired : AiCoachGenerationResult
+    data class KeyError(val message: String) : AiCoachGenerationResult
     data object InsufficientData : AiCoachGenerationResult
     data class Error(val message: String) : AiCoachGenerationResult
 }
@@ -354,7 +374,17 @@ sealed interface AiCoachGenerationResult {
 sealed interface AiCoachAskResult {
     data class Success(val reply: AiCoachReply) : AiCoachAskResult
     data object MissingApiKey : AiCoachAskResult
+    data object ConsentRequired : AiCoachAskResult
+    data class KeyError(val message: String) : AiCoachAskResult
     data class Error(val message: String) : AiCoachAskResult
+}
+
+object AiCoachCopy {
+    const val MISSING_API_KEY_MESSAGE =
+        "Add your personal OpenRouter API key in AI Coach Settings to use AI features."
+    const val PRIVACY_DISCLOSURE_MESSAGE =
+        "AI Coach sends the information needed to answer your request to OpenRouter. This may include health metrics and your message. Your AI Coach history remains stored locally on this device."
+    const val OPENROUTER_KEYS_URL = "https://openrouter.ai/keys"
 }
 
 internal fun formatMinutesShort(minutes: Int?): String {

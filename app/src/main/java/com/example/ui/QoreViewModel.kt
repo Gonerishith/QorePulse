@@ -8,12 +8,20 @@ import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.ai.AiCoachAskResult
 import com.example.data.ai.AiCoachBriefing
+import com.example.data.ai.AiCoachConfigUiState
+import com.example.data.ai.AiCoachConnectionStatus
+import com.example.data.ai.AiCoachCopy
 import com.example.data.ai.AiCoachFeedback
 import com.example.data.ai.AiCoachGenerationResult
 import com.example.data.ai.AiCoachReply
 import com.example.data.ai.AiCoachStatus
 import com.example.data.ai.AiCoachUiState
+import com.example.data.ai.ApiKeyProvider
+import com.example.data.ai.ApiKeyReadResult
+import com.example.data.ai.ApiKeyStorageStatus
+import com.example.data.ai.ApiKeyValidationResult
 import com.example.data.ai.OpenRouterCoachService
+import com.example.data.ai.SecretSanitizer
 import com.example.data.ble.BleUiState
 import com.example.data.ble.ScannedBleDevice
 import com.example.data.db.BleDeviceEntity
@@ -225,28 +233,88 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         val statusMessage: String? = null
     )
 
+    private val aiKeyProvider: ApiKeyProvider = container.aiCoachApiKeyProvider
     private val _aiCoachRuntime = MutableStateFlow(AiCoachRuntimeState())
     private val _isAiCoachExpanded = MutableStateFlow(false)
     val isAiCoachExpanded: StateFlow<Boolean> = _isAiCoachExpanded.asStateFlow()
     private var hasShownEntryCoachToast = false
 
+    private data class AiCoachConfigRuntimeState(
+        val revision: Int = 0,
+        val saveRevision: Int = 0,
+        val isTesting: Boolean = false,
+        val lastStatus: AiCoachConnectionStatus? = null,
+        val statusDetail: String? = null,
+        val errorMessage: String? = null,
+        val infoMessage: String? = null
+    )
+
+    private val _aiCoachConfigRuntime = MutableStateFlow(AiCoachConfigRuntimeState())
+    private val _showAiCoachConsentDialog = MutableStateFlow(false)
+    val showAiCoachConsentDialog: StateFlow<Boolean> = _showAiCoachConsentDialog.asStateFlow()
+    private var pendingAiCoachAction: (() -> Unit)? = null
+
+    val aiCoachConfigState: StateFlow<AiCoachConfigUiState> = combine(
+        preferences,
+        _aiCoachConfigRuntime
+    ) { prefs, runtime ->
+        val storageStatus = aiKeyProvider.getStorageStatus()
+        val persistedVerified = prefs.aiCoachKeyStatus
+            ?.let { raw -> runCatching { AiCoachConnectionStatus.valueOf(raw) }.getOrNull() }
+        val resolvedConnection = when {
+            runtime.isTesting -> AiCoachConnectionStatus.TESTING
+            storageStatus == ApiKeyStorageStatus.NOT_CONFIGURED -> AiCoachConnectionStatus.NOT_CONFIGURED
+            storageStatus == ApiKeyStorageStatus.CORRUPTED -> AiCoachConnectionStatus.CONFIGURATION_ERROR
+            runtime.lastStatus != null -> runtime.lastStatus
+            persistedVerified == AiCoachConnectionStatus.CONNECTED -> AiCoachConnectionStatus.CONNECTED
+            persistedVerified == AiCoachConnectionStatus.INVALID_API_KEY -> AiCoachConnectionStatus.INVALID_API_KEY
+            else -> AiCoachConnectionStatus.UNTESTED
+        }
+        val corruptedDetail = if (storageStatus == ApiKeyStorageStatus.CORRUPTED) {
+            (aiKeyProvider.readKey() as? ApiKeyReadResult.Corrupted)?.reason
+                ?: "Saved API key could not be decrypted. Please re-enter your OpenRouter API key."
+        } else null
+        AiCoachConfigUiState(
+            storageStatus = storageStatus,
+            connectionStatus = resolvedConnection,
+            statusDetail = runtime.statusDetail ?: corruptedDetail,
+            isTesting = runtime.isTesting,
+            consentAccepted = prefs.aiCoachConsentAccepted,
+            consentUpdatedMillis = prefs.aiCoachConsentUpdatedMillis,
+            errorMessage = runtime.errorMessage,
+            infoMessage = runtime.infoMessage,
+            saveRevision = runtime.saveRevision
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        AiCoachConfigUiState(storageStatus = aiKeyProvider.getStorageStatus())
+    )
+
     val aiCoachState: StateFlow<AiCoachUiState> = combine(
         preferences,
         _aiCoachRuntime,
-        aiCoachHistory.sessions
-    ) { prefs, runtime, sessions ->
+        aiCoachHistory.sessions,
+        _aiCoachConfigRuntime
+    ) { prefs, runtime, sessions, _ ->
         val cached = AiCoachBriefing.fromJson(prefs.aiCoachBriefingJson)
-        val keyConfigured = aiCoachService.isApiKeyConfigured()
+        val storageStatus = aiKeyProvider.getStorageStatus()
+        val keyConfigured = storageStatus == ApiKeyStorageStatus.CONFIGURED
         val resolvedStatus = when {
             runtime.isRefreshing && cached == null -> AiCoachStatus.LOADING
             runtime.overrideStatus != null && cached == null -> runtime.overrideStatus
             cached != null -> AiCoachStatus.READY
+            storageStatus == ApiKeyStorageStatus.CORRUPTED -> AiCoachStatus.KEY_ERROR
             !keyConfigured -> AiCoachStatus.MISSING_API_KEY
+            !prefs.aiCoachConsentAccepted -> AiCoachStatus.CONSENT_REQUIRED
             else -> AiCoachStatus.IDLE
         }
         val resolvedMessage = runtime.statusMessage ?: when (resolvedStatus) {
-            AiCoachStatus.MISSING_API_KEY ->
-                "Add OPENROUTER_API_KEY in AI Studio Secrets to enable AI Coach."
+            AiCoachStatus.MISSING_API_KEY -> AiCoachCopy.MISSING_API_KEY_MESSAGE
+            AiCoachStatus.CONSENT_REQUIRED -> "Review & allow OpenRouter data sharing before using AI Coach."
+            AiCoachStatus.KEY_ERROR ->
+                (aiKeyProvider.readKey() as? ApiKeyReadResult.Corrupted)?.reason
+                    ?: "Saved API key could not be decrypted. Please re-enter it in AI Coach Settings."
             else -> null
         }
         val activeSession = runtime.activeSessionId?.let { id -> sessions.firstOrNull { it.id == id } }
@@ -259,6 +327,7 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             activeReply = runtime.activeReply,
             askError = runtime.askError,
             isApiKeyConfigured = keyConfigured,
+            consentAccepted = prefs.aiCoachConsentAccepted,
             activeSessionId = activeSession?.id,
             activeMessages = activeSession?.messages.orEmpty(),
             chatSessions = sessions
@@ -1089,6 +1158,191 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { prefsRepo.setNotifyAiCoach(enabled) }
     }
 
+    fun saveAiCoachApiKey(rawKey: CharArray) {
+        val copy = rawKey.copyOf()
+        viewModelScope.launch {
+            try {
+                val res = aiKeyProvider.saveKey(copy)
+                res.fold(
+                    onSuccess = {
+                        // Never mark a key Connected merely because it was saved
+                        prefsRepo.setAiCoachKeyStatus(AiCoachConnectionStatus.UNTESTED.name)
+                        _aiCoachConfigRuntime.value = AiCoachConfigRuntimeState(
+                            revision = _aiCoachConfigRuntime.value.revision + 1,
+                            saveRevision = _aiCoachConfigRuntime.value.saveRevision + 1,
+                            isTesting = false,
+                            lastStatus = AiCoachConnectionStatus.UNTESTED,
+                            statusDetail = "Key encrypted and saved locally. Tap Test Connection to verify.",
+                            errorMessage = null,
+                            infoMessage = "API key saved securely."
+                        )
+                        _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                            overrideStatus = null,
+                            statusMessage = null,
+                            askError = null
+                        )
+                        _snackbarEvents.emit("OpenRouter API key saved securely on this device.")
+                    },
+                    onFailure = { err ->
+                        val safeMsg = SecretSanitizer.sanitize(err.message, copy)
+                            .ifBlank { "Unable to save API key." }
+                        _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                            revision = _aiCoachConfigRuntime.value.revision + 1,
+                            errorMessage = safeMsg,
+                            infoMessage = null
+                        )
+                    }
+                )
+            } finally {
+                java.util.Arrays.fill(copy, '\u0000')
+            }
+        }
+    }
+
+    fun removeAiCoachApiKey() {
+        viewModelScope.launch {
+            val res = aiKeyProvider.removeKey()
+            res.fold(
+                onSuccess = {
+                    prefsRepo.setAiCoachKeyStatus(null)
+                    _aiCoachConfigRuntime.value = AiCoachConfigRuntimeState(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.NOT_CONFIGURED,
+                        statusDetail = AiCoachCopy.MISSING_API_KEY_MESSAGE,
+                        errorMessage = null,
+                        infoMessage = "API key removed. Your AI Coach history and health data remain intact."
+                    )
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        overrideStatus = null,
+                        statusMessage = null,
+                        askError = null
+                    )
+                    _snackbarEvents.emit("API key removed. Local health records and chat history are preserved.")
+                },
+                onFailure = { err ->
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        errorMessage = SecretSanitizer.sanitize(err.message)
+                            .ifBlank { "Could not remove saved API key." }
+                    )
+                }
+            )
+        }
+    }
+
+    fun testAiCoachConnection() {
+        if (_aiCoachConfigRuntime.value.isTesting) return
+        viewModelScope.launch {
+            _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                isTesting = true,
+                errorMessage = null,
+                infoMessage = null,
+                statusDetail = "Contacting OpenRouter to verify your key (no health data sent)…"
+            )
+            val result = aiCoachService.testConnection()
+            when (result) {
+                is ApiKeyValidationResult.Connected -> {
+                    prefsRepo.setAiCoachKeyStatus(AiCoachConnectionStatus.CONNECTED.name)
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.CONNECTED,
+                        statusDetail = result.summary,
+                        errorMessage = null,
+                        infoMessage = null
+                    )
+                }
+                is ApiKeyValidationResult.InvalidApiKey -> {
+                    prefsRepo.setAiCoachKeyStatus(AiCoachConnectionStatus.INVALID_API_KEY.name)
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.INVALID_API_KEY,
+                        statusDetail = null,
+                        errorMessage = result.message,
+                        infoMessage = null
+                    )
+                }
+                is ApiKeyValidationResult.InsufficientCreditsOrLimit -> {
+                    prefsRepo.setAiCoachKeyStatus(AiCoachConnectionStatus.CONFIGURATION_ERROR.name)
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.CONFIGURATION_ERROR,
+                        statusDetail = null,
+                        errorMessage = result.message,
+                        infoMessage = null
+                    )
+                }
+                is ApiKeyValidationResult.NetworkUnavailable -> {
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.NETWORK_UNAVAILABLE,
+                        statusDetail = null,
+                        errorMessage = result.message,
+                        infoMessage = null
+                    )
+                }
+                is ApiKeyValidationResult.ServiceUnavailable -> {
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.CONFIGURATION_ERROR,
+                        statusDetail = null,
+                        errorMessage = result.message,
+                        infoMessage = null
+                    )
+                }
+                is ApiKeyValidationResult.ConfigurationError -> {
+                    prefsRepo.setAiCoachKeyStatus(AiCoachConnectionStatus.CONFIGURATION_ERROR.name)
+                    _aiCoachConfigRuntime.value = _aiCoachConfigRuntime.value.copy(
+                        revision = _aiCoachConfigRuntime.value.revision + 1,
+                        isTesting = false,
+                        lastStatus = AiCoachConnectionStatus.CONFIGURATION_ERROR,
+                        statusDetail = null,
+                        errorMessage = result.message,
+                        infoMessage = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun openAiCoachConsentDialog() {
+        _showAiCoachConsentDialog.value = true
+    }
+
+    fun dismissAiCoachConsentDialog() {
+        pendingAiCoachAction = null
+        _showAiCoachConsentDialog.value = false
+    }
+
+    fun acceptAiCoachConsent() {
+        viewModelScope.launch {
+            prefsRepo.setAiCoachConsent(accepted = true)
+            _showAiCoachConsentDialog.value = false
+            _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                overrideStatus = null,
+                statusMessage = null,
+                askError = null
+            )
+            val action = pendingAiCoachAction
+            pendingAiCoachAction = null
+            action?.invoke()
+        }
+    }
+
+    fun revokeAiCoachConsent() {
+        pendingAiCoachAction = null
+        _showAiCoachConsentDialog.value = false
+        viewModelScope.launch {
+            prefsRepo.setAiCoachConsent(accepted = false)
+            _snackbarEvents.emit("AI Coach data sharing paused. Local history remains stored on this device.")
+        }
+    }
+
     fun refreshAiCoach(
         trigger: String = OpenRouterCoachService.TRIGGER_APP_OPEN,
         forceRefresh: Boolean = false
@@ -1123,8 +1377,31 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
                         isRefreshing = false,
                         overrideStatus = AiCoachStatus.MISSING_API_KEY,
-                        statusMessage = "Add OPENROUTER_API_KEY in AI Studio Secrets to enable AI Coach."
+                        statusMessage = AiCoachCopy.MISSING_API_KEY_MESSAGE
                     )
+                }
+                AiCoachGenerationResult.ConsentRequired -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isRefreshing = false,
+                        overrideStatus = AiCoachStatus.CONSENT_REQUIRED,
+                        statusMessage = "Review & allow OpenRouter data sharing before using AI Coach."
+                    )
+                    if (trigger == OpenRouterCoachService.TRIGGER_MANUAL) {
+                        pendingAiCoachAction = {
+                            refreshAiCoach(trigger = trigger, forceRefresh = forceRefresh)
+                        }
+                        _showAiCoachConsentDialog.value = true
+                    }
+                }
+                is AiCoachGenerationResult.KeyError -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isRefreshing = false,
+                        overrideStatus = AiCoachStatus.KEY_ERROR,
+                        statusMessage = res.message
+                    )
+                    if (forceRefresh) {
+                        _snackbarEvents.emit(res.message)
+                    }
                 }
                 AiCoachGenerationResult.InsufficientData -> {
                     _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
@@ -1245,7 +1522,23 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 AiCoachAskResult.MissingApiKey -> {
                     _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
                         isAsking = false,
-                        askError = "Add OPENROUTER_API_KEY in AI Studio Secrets to chat with your coach."
+                        askError = AiCoachCopy.MISSING_API_KEY_MESSAGE
+                    )
+                }
+                AiCoachAskResult.ConsentRequired -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isAsking = false,
+                        askError = "Allow OpenRouter data sharing to continue."
+                    )
+                    pendingAiCoachAction = {
+                        askAiCoach(question = clean, promptLabel = promptLabel)
+                    }
+                    _showAiCoachConsentDialog.value = true
+                }
+                is AiCoachAskResult.KeyError -> {
+                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                        isAsking = false,
+                        askError = res.message
                     )
                 }
                 is AiCoachAskResult.Error -> {

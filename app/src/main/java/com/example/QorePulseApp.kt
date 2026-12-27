@@ -33,9 +33,12 @@ class AppContainer(val application: Application) {
         dao = database.qoreDao()
     )
     val githubUpdateRepository: GithubUpdateRepository = GithubUpdateRepository(application)
+    val aiCoachApiKeyProvider: com.example.data.ai.ApiKeyProvider =
+        com.example.data.ai.SecureApiKeyStore(application)
     val aiCoachService: OpenRouterCoachService = OpenRouterCoachService(
         dao = database.qoreDao(),
-        prefsRepo = preferences
+        prefsRepo = preferences,
+        apiKeyProvider = aiCoachApiKeyProvider
     )
     val aiCoachHistoryRepository: AiCoachHistoryRepository = AiCoachHistoryRepository(application)
 }

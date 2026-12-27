@@ -73,6 +73,9 @@ data class AppPreferences(
     val aiCoachBriefingJson: String? = null,
     val lastAiCoachGeneratedMillis: Long? = null,
     val lastAiCoachNotifiedMillis: Long? = null,
+    val aiCoachConsentAccepted: Boolean = false,
+    val aiCoachConsentUpdatedMillis: Long? = null,
+    val aiCoachKeyStatus: String? = null,
     val githubRepoSlug: String = com.example.data.update.DEFAULT_UPDATES_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val installedReleaseTag: String? = null,
@@ -103,6 +106,9 @@ class UserPreferencesRepository(private val context: Context) {
         val AI_COACH_BRIEFING_JSON = stringPreferencesKey("ai_coach_briefing_json")
         val LAST_AI_COACH_GENERATED_MILLIS = longPreferencesKey("last_ai_coach_generated_millis")
         val LAST_AI_COACH_NOTIFIED_MILLIS = longPreferencesKey("last_ai_coach_notified_millis")
+        val AI_COACH_CONSENT_ACCEPTED = booleanPreferencesKey("ai_coach_consent_accepted")
+        val AI_COACH_CONSENT_UPDATED_MILLIS = longPreferencesKey("ai_coach_consent_updated_millis")
+        val AI_COACH_KEY_STATUS = stringPreferencesKey("ai_coach_key_status")
         val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val INSTALLED_RELEASE_TAG = stringPreferencesKey("installed_release_tag")
@@ -165,6 +171,9 @@ class UserPreferencesRepository(private val context: Context) {
             aiCoachBriefingJson = prefs[Keys.AI_COACH_BRIEFING_JSON]?.takeIf { it.isNotBlank() },
             lastAiCoachGeneratedMillis = prefs[Keys.LAST_AI_COACH_GENERATED_MILLIS],
             lastAiCoachNotifiedMillis = prefs[Keys.LAST_AI_COACH_NOTIFIED_MILLIS],
+            aiCoachConsentAccepted = prefs[Keys.AI_COACH_CONSENT_ACCEPTED] ?: false,
+            aiCoachConsentUpdatedMillis = prefs[Keys.AI_COACH_CONSENT_UPDATED_MILLIS],
+            aiCoachKeyStatus = prefs[Keys.AI_COACH_KEY_STATUS]?.takeIf { it.isNotBlank() },
             githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG]
                 ?.takeIf { it.isNotBlank() && !it.equals("Gonerishith/QorePulse-Updates", ignoreCase = true) }
                 ?: com.example.data.update.DEFAULT_UPDATES_REPO_SLUG,
@@ -271,6 +280,20 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setLastAiCoachNotifiedMillis(millis: Long) {
         context.dataStore.edit { it[Keys.LAST_AI_COACH_NOTIFIED_MILLIS] = millis }
+    }
+
+    suspend fun setAiCoachConsent(accepted: Boolean, updatedAtMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit {
+            it[Keys.AI_COACH_CONSENT_ACCEPTED] = accepted
+            it[Keys.AI_COACH_CONSENT_UPDATED_MILLIS] = updatedAtMillis
+        }
+    }
+
+    suspend fun setAiCoachKeyStatus(status: String?) {
+        context.dataStore.edit {
+            if (status.isNullOrBlank()) it.remove(Keys.AI_COACH_KEY_STATUS)
+            else it[Keys.AI_COACH_KEY_STATUS] = status
+        }
     }
 
     suspend fun setGithubRepoSlug(slug: String) {

@@ -1,6 +1,5 @@
 package com.example.data.ai
 
-import com.example.BuildConfig
 import com.example.data.db.QoreDao
 import com.example.data.model.ProfileAnalyzer
 import com.example.data.model.SleepStageBlock
@@ -16,11 +15,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
@@ -29,16 +27,130 @@ import kotlin.math.roundToInt
 /**
  * Generates personalized health, sleep, recovery, and whole-food nutrition coaching
  * via OpenRouter using verified Room & Health Connect telemetry and the user's profile.
+ *
+ * Uses a user-supplied OpenRouter API key stored via [ApiKeyProvider] (Android Keystore
+ * AES-256-GCM in production). No shared or build-time API key is used.
  */
 class OpenRouterCoachService(
     private val dao: QoreDao,
-    private val prefsRepo: UserPreferencesRepository
+    private val prefsRepo: UserPreferencesRepository,
+    private val apiKeyProvider: ApiKeyProvider,
+    private val transport: OpenRouterTransport = HttpUrlConnectionTransport()
 ) {
     private val generationMutex = Mutex()
 
-    fun isApiKeyConfigured(): Boolean {
-        val key = BuildConfig.OPENROUTER_API_KEY.trim()
-        return key.isNotEmpty() && key != DEFAULT_KEY_PLACEHOLDER
+    fun isApiKeyConfigured(): Boolean = apiKeyProvider.isKeyConfigured()
+
+    fun getKeyStorageStatus(): ApiKeyStorageStatus = apiKeyProvider.getStorageStatus()
+
+    /**
+     * Validates the saved OpenRouter API key with a minimal authenticated GET request
+     * to `/api/v1/key`. Never sends health metrics, profile info, or conversation history.
+     */
+    suspend fun testConnection(): ApiKeyValidationResult = withContext(Dispatchers.IO) {
+        when (val keyResult = apiKeyProvider.readKey()) {
+            ApiKeyReadResult.Missing -> ApiKeyValidationResult.ConfigurationError(
+                AiCoachCopy.MISSING_API_KEY_MESSAGE
+            )
+            is ApiKeyReadResult.Corrupted -> ApiKeyValidationResult.ConfigurationError(
+                keyResult.reason
+            )
+            is ApiKeyReadResult.Available -> keyResult.useAndClear { keyChars ->
+                validateKeyOverNetwork(keyChars)
+            }
+        }
+    }
+
+    private fun validateKeyOverNetwork(keyChars: CharArray): ApiKeyValidationResult {
+        val keyString = String(keyChars)
+        return try {
+            val response = transport.execute(
+                method = "GET",
+                url = OPENROUTER_KEY_CHECK_URL,
+                headers = mapOf(
+                    "Authorization" to "Bearer $keyString",
+                    "Accept" to "application/json",
+                    "HTTP-Referer" to "https://qorepulse.local",
+                    "X-Title" to "QorePulse"
+                ),
+                body = null,
+                connectTimeoutMs = 12_000,
+                readTimeoutMs = 15_000
+            )
+            val status = response.statusCode
+            when {
+                status in 200..299 -> {
+                    val dataObj = runCatching {
+                        JSONObject(response.body).optJSONObject("data")
+                    }.getOrNull()
+                    val hasFiniteLimit = dataObj != null && !dataObj.isNull("limit")
+                    val hasRemaining = dataObj != null && !dataObj.isNull("limit_remaining")
+                    if (hasFiniteLimit && hasRemaining) {
+                        val limit = dataObj.optDouble("limit", 0.0)
+                        val remaining = dataObj.optDouble("limit_remaining", 1.0)
+                        if (limit > 0.0 && remaining <= 0.0) {
+                            return ApiKeyValidationResult.InsufficientCreditsOrLimit(
+                                "Your OpenRouter key is valid, but its credit limit has been reached."
+                            )
+                        }
+                    }
+                    ApiKeyValidationResult.Connected(
+                        summary = "Authenticated with OpenRouter. No health data was sent."
+                    )
+                }
+                status == 401 || status == 403 -> {
+                    ApiKeyValidationResult.InvalidApiKey(
+                        "Invalid or unauthorized OpenRouter API key. Verify the key at openrouter.ai/keys."
+                    )
+                }
+                status == 402 || status == 429 -> {
+                    val rawMsg = parseOpenRouterErrorMessage(response.body, status)
+                    val safeMsg = SecretSanitizer.sanitize(rawMsg, keyString)
+                    ApiKeyValidationResult.InsufficientCreditsOrLimit(
+                        if (status == 402) {
+                            "Insufficient OpenRouter credits for this key. ($safeMsg)"
+                        } else {
+                            "OpenRouter rate or account limit reached. Please try again later."
+                        }
+                    )
+                }
+                status in 500..599 -> {
+                    ApiKeyValidationResult.ServiceUnavailable(
+                        "OpenRouter is temporarily unavailable (HTTP $status). Please try again shortly."
+                    )
+                }
+                else -> {
+                    val safeMsg = SecretSanitizer.sanitize(
+                        parseOpenRouterErrorMessage(response.body, status),
+                        keyString
+                    )
+                    ApiKeyValidationResult.ConfigurationError(
+                        "Unexpected response from OpenRouter: $safeMsg"
+                    )
+                }
+            }
+        } catch (e: UnknownHostException) {
+            ApiKeyValidationResult.NetworkUnavailable(
+                "No internet connection or OpenRouter could not be reached."
+            )
+        } catch (e: SocketTimeoutException) {
+            ApiKeyValidationResult.NetworkUnavailable(
+                "Connection to OpenRouter timed out. Check your network and try again."
+            )
+        } catch (e: ConnectException) {
+            ApiKeyValidationResult.NetworkUnavailable(
+                "Unable to connect to OpenRouter right now. Check your network."
+            )
+        } catch (e: IOException) {
+            ApiKeyValidationResult.NetworkUnavailable(
+                "Network error while contacting OpenRouter."
+            )
+        } catch (e: Exception) {
+            val safe = SecretSanitizer.sanitize(e.localizedMessage, keyString)
+            ApiKeyValidationResult.ConfigurationError(
+                safe.ifBlank { "Unable to verify OpenRouter API key." }
+            )
+        }
     }
 
     suspend fun getCachedBriefing(): AiCoachBriefing? {
@@ -192,11 +304,20 @@ class OpenRouterCoachService(
         trigger: String,
         forceRefresh: Boolean = false
     ): AiCoachGenerationResult = generationMutex.withLock {
-        if (!isApiKeyConfigured()) {
+        val prefs = prefsRepo.preferences.first()
+        val keyState = apiKeyProvider.readKey()
+        if (keyState is ApiKeyReadResult.Missing) {
             return@withLock AiCoachGenerationResult.MissingApiKey
         }
+        if (keyState is ApiKeyReadResult.Corrupted) {
+            return@withLock AiCoachGenerationResult.KeyError(keyState.reason)
+        }
+        val availableKey = keyState as ApiKeyReadResult.Available
+        if (!prefs.aiCoachConsentAccepted) {
+            availableKey.clear()
+            return@withLock AiCoachGenerationResult.ConsentRequired
+        }
 
-        val prefs = prefsRepo.preferences.first()
         val now = System.currentTimeMillis()
         val todayIso = LocalDate.now().toString()
         val cached = AiCoachBriefing.fromJson(prefs.aiCoachBriefingJson)
@@ -209,6 +330,7 @@ class OpenRouterCoachService(
                 else -> BACKGROUND_SYNC_COOLDOWN_MILLIS
             }
             if (now - lastGen in 0L until minAgeMillis) {
+                availableKey.clear()
                 return@withLock AiCoachGenerationResult.Success(
                     briefing = cached,
                     isFreshlyGenerated = false
@@ -218,11 +340,20 @@ class OpenRouterCoachService(
 
         val snapshot = collectContextSnapshot()
         if (!snapshot.hasEnoughData) {
+            availableKey.clear()
             return@withLock AiCoachGenerationResult.InsufficientData
         }
 
         val apiResult = withContext(Dispatchers.IO) {
-            requestOpenRouterBriefing(snapshot = snapshot, trigger = trigger, nowMillis = now, todayIso = todayIso)
+            availableKey.useAndClear { keyChars ->
+                requestOpenRouterBriefing(
+                    apiKeyChars = keyChars,
+                    snapshot = snapshot,
+                    trigger = trigger,
+                    nowMillis = now,
+                    todayIso = todayIso
+                )
+            }
         }
 
         return@withLock apiResult.fold(
@@ -232,7 +363,8 @@ class OpenRouterCoachService(
             },
             onFailure = { err ->
                 AiCoachGenerationResult.Error(
-                    err.localizedMessage ?: "Unable to reach OpenRouter AI Coach."
+                    SecretSanitizer.sanitize(err.localizedMessage)
+                        .ifBlank { "Unable to reach OpenRouter AI Coach." }
                 )
             }
         )
@@ -251,43 +383,55 @@ class OpenRouterCoachService(
         if (cleanQuestion.isEmpty()) {
             return AiCoachAskResult.Error("Please enter a question first.")
         }
-        if (!isApiKeyConfigured()) {
+        val keyState = apiKeyProvider.readKey()
+        if (keyState is ApiKeyReadResult.Missing) {
             return AiCoachAskResult.MissingApiKey
+        }
+        if (keyState is ApiKeyReadResult.Corrupted) {
+            return AiCoachAskResult.KeyError(keyState.reason)
+        }
+        val availableKey = keyState as ApiKeyReadResult.Available
+        val prefs = prefsRepo.preferences.first()
+        if (!prefs.aiCoachConsentAccepted) {
+            availableKey.clear()
+            return AiCoachAskResult.ConsentRequired
         }
 
         val snapshot = collectContextSnapshot()
         val todayIso = LocalDate.now().toString()
-        val apiKey = BuildConfig.OPENROUTER_API_KEY.trim()
         val systemPrompt = buildInteractiveSystemPrompt()
         val userPrompt = buildInteractiveUserPrompt(snapshot, todayIso, cleanQuestion)
         val recentTurns = conversationHistory.takeLast(8)
 
         val apiResult = withContext(Dispatchers.IO) {
-            var lastError: Throwable? = null
-            for (modelId in OPENROUTER_MODEL_FALLBACKS) {
-                val attempt = executeChatCompletion(
-                    apiKey = apiKey,
-                    modelId = modelId,
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt,
-                    jsonMode = false,
-                    maxTokens = 380,
-                    temperature = 0.65,
-                    history = recentTurns
-                )
-                if (attempt.isSuccess) {
-                    val cleaned = stripMarkdownCodeFences(attempt.getOrThrow())
-                        .replace("**", "")
-                        .replace("__", "")
-                        .trim()
-                    if (cleaned.isNotEmpty()) {
-                        return@withContext Result.success(cleaned)
+            availableKey.useAndClear { keyChars ->
+                val apiKey = String(keyChars)
+                var lastError: Throwable? = null
+                for (modelId in OPENROUTER_MODEL_FALLBACKS) {
+                    val attempt = executeChatCompletion(
+                        apiKey = apiKey,
+                        modelId = modelId,
+                        systemPrompt = systemPrompt,
+                        userPrompt = userPrompt,
+                        jsonMode = false,
+                        maxTokens = 380,
+                        temperature = 0.65,
+                        history = recentTurns
+                    )
+                    if (attempt.isSuccess) {
+                        val cleaned = stripMarkdownCodeFences(attempt.getOrThrow())
+                            .replace("**", "")
+                            .replace("__", "")
+                            .trim()
+                        if (cleaned.isNotEmpty()) {
+                            return@useAndClear Result.success(cleaned)
+                        }
+                    } else {
+                        lastError = attempt.exceptionOrNull()
                     }
-                } else {
-                    lastError = attempt.exceptionOrNull()
                 }
+                Result.failure(lastError ?: IllegalStateException("OpenRouter free AI Coach request failed."))
             }
-            Result.failure(lastError ?: IllegalStateException("OpenRouter free AI Coach request failed."))
         }
 
         return apiResult.fold(
@@ -302,18 +446,22 @@ class OpenRouterCoachService(
                 )
             },
             onFailure = { err ->
-                AiCoachAskResult.Error(err.localizedMessage ?: "Unable to reach OpenRouter AI Coach.")
+                AiCoachAskResult.Error(
+                    SecretSanitizer.sanitize(err.localizedMessage)
+                        .ifBlank { "Unable to reach OpenRouter AI Coach." }
+                )
             }
         )
     }
 
     private fun requestOpenRouterBriefing(
+        apiKeyChars: CharArray,
         snapshot: AiCoachContextMetrics,
         trigger: String,
         nowMillis: Long,
         todayIso: String
     ): Result<AiCoachBriefing> {
-        val apiKey = BuildConfig.OPENROUTER_API_KEY.trim()
+        val apiKey = String(apiKeyChars)
         val systemPrompt = buildSystemPrompt()
         val userPrompt = buildUserPrompt(snapshot, todayIso, trigger)
 
@@ -354,19 +502,7 @@ class OpenRouterCoachService(
         temperature: Double = 0.35,
         history: List<AiCoachChatMessage> = emptyList()
     ): Result<String> {
-        var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(OPENROUTER_CHAT_URL).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                doOutput = true
-                setRequestProperty("Authorization", "Bearer $apiKey")
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("HTTP-Referer", "https://qorepulse.local")
-                setRequestProperty("X-Title", "QorePulse")
-            }
-
             val payload = JSONObject().apply {
                 put("model", modelId)
                 put("temperature", temperature)
@@ -392,26 +528,30 @@ class OpenRouterCoachService(
                 })
             }
 
-            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(payload.toString())
-                writer.flush()
-            }
+            val response = transport.execute(
+                method = "POST",
+                url = OPENROUTER_CHAT_URL,
+                headers = mapOf(
+                    "Authorization" to "Bearer $apiKey",
+                    "Content-Type" to "application/json",
+                    "HTTP-Referer" to "https://qorepulse.local",
+                    "X-Title" to "QorePulse"
+                ),
+                body = payload.toString(),
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000
+            )
 
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val bodyText = stream?.use { input ->
-                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
-            }.orEmpty()
-
+            val status = response.statusCode
             if (status !in 200..299) {
-                val errMsg = runCatching {
-                    JSONObject(bodyText).optJSONObject("error")?.optString("message")
-                }.getOrNull()?.takeIf { it.isNotBlank() }
-                    ?: "OpenRouter HTTP $status"
-                return Result.failure(IllegalStateException(errMsg))
+                val safeErrMsg = SecretSanitizer.sanitize(
+                    parseOpenRouterErrorMessage(response.body, status),
+                    apiKey
+                )
+                return Result.failure(IllegalStateException(safeErrMsg))
             }
 
-            val root = JSONObject(bodyText)
+            val root = JSONObject(response.body)
             val choices = root.optJSONArray("choices")
             val message = choices?.optJSONObject(0)?.optJSONObject("message")
             val content = message?.optString("content")?.trim().orEmpty()
@@ -420,10 +560,17 @@ class OpenRouterCoachService(
             }
             Result.success(content)
         } catch (e: Exception) {
-            Result.failure(e)
-        } finally {
-            connection?.disconnect()
+            val safeMessage = SecretSanitizer.sanitize(e.localizedMessage, apiKey)
+                .ifBlank { "Unable to reach OpenRouter AI Coach." }
+            Result.failure(IllegalStateException(safeMessage))
         }
+    }
+
+    private fun parseOpenRouterErrorMessage(bodyText: String, status: Int): String {
+        return runCatching {
+            JSONObject(bodyText).optJSONObject("error")?.optString("message")
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: "OpenRouter HTTP $status"
     }
 
     private fun parseBriefingResponse(
@@ -626,8 +773,8 @@ class OpenRouterCoachService(
     }
 
     companion object {
-        private const val DEFAULT_KEY_PLACEHOLDER = "OPENROUTER_API_KEY_DEFAULT_VALUE"
-        private const val OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+        const val OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
+        const val OPENROUTER_KEY_CHECK_URL = "https://openrouter.ai/api/v1/key"
         // Strictly FREE OpenRouter models only (zero-cost router + :free fallbacks)
         private val OPENROUTER_MODEL_FALLBACKS = listOf(
             "openrouter/free",

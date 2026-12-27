@@ -185,6 +185,8 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
     val activeSportSession by viewModel.activeSportSession.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val aiCoachState by viewModel.aiCoachState.collectAsStateWithLifecycle()
+    val aiCoachConfigState by viewModel.aiCoachConfigState.collectAsStateWithLifecycle()
+    val showAiCoachConsentDialog by viewModel.showAiCoachConsentDialog.collectAsStateWithLifecycle()
     val isAiCoachExpanded by viewModel.isAiCoachExpanded.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -757,6 +759,11 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                 onToggleNotifyGoal = { viewModel.setNotifyGoalReached(it) },
                                 onToggleNotifySync = { viewModel.setNotifyBackgroundSync(it) },
                                 onToggleNotifyAiCoach = { viewModel.setNotifyAiCoach(it) },
+                                aiCoachConfigState = aiCoachConfigState,
+                                onSaveAiCoachApiKey = { viewModel.saveAiCoachApiKey(it) },
+                                onTestAiCoachConnection = { viewModel.testAiCoachConnection() },
+                                onRemoveAiCoachApiKey = { viewModel.removeAiCoachApiKey() },
+                                onManageAiCoachConsent = { viewModel.openAiCoachConsentDialog() },
                                 updateState = updateState,
                                 onSaveGithubRepo = { viewModel.saveGithubRepoSlug(it) },
                                 onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
@@ -822,6 +829,15 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
             onMessageFeedback = { messageId, feedback ->
                 viewModel.setCoachMessageFeedback(messageId, feedback)
             }
+        )
+    }
+
+    if (showAiCoachConsentDialog) {
+        com.example.ui.components.AiCoachConsentDialog(
+            isConsentAccepted = aiCoachConfigState.consentAccepted,
+            onAccept = { viewModel.acceptAiCoachConsent() },
+            onRevoke = { viewModel.revokeAiCoachConsent() },
+            onDismiss = { viewModel.dismissAiCoachConsentDialog() }
         )
     }
 

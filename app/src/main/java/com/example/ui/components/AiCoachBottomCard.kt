@@ -483,8 +483,11 @@ fun AiCoachBottomCard(
 
             // Subtle error / setup hint (only when relevant)
             val feedbackMessage = coachState.askError ?: when {
-                briefing == null && activeReply == null && coachState.status == AiCoachStatus.MISSING_API_KEY ->
-                    coachState.statusMessage
+                briefing == null && activeReply == null && (
+                    coachState.status == AiCoachStatus.MISSING_API_KEY ||
+                        coachState.status == AiCoachStatus.CONSENT_REQUIRED ||
+                        coachState.status == AiCoachStatus.KEY_ERROR
+                    ) -> coachState.statusMessage
                 else -> null
             }
             if (!feedbackMessage.isNullOrBlank() && !coachState.isAsking) {
