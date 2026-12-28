@@ -32,6 +32,8 @@ object QoreNotificationHelper {
     private const val NOTIFICATION_ID_GOAL = 2002
     private const val NOTIFICATION_ID_AI_COACH = 2003
     private const val NOTIFICATION_ACCENT_COLOR = 0xFF0F172A.toInt()
+    internal val SMALL_ICON_RES = R.drawable.ic_stat_qorepulse
+    internal val LARGE_ICON_RES = R.drawable.img_app_logo
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -86,7 +88,7 @@ object QoreNotificationHelper {
             "Archived $recordsSynced new Health Connect entries locally."
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_SYNC)
-            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setSmallIcon(SMALL_ICON_RES)
             .setLargeIcon(loadNotificationLargeIcon(context))
             .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("QorePulse sync complete")
@@ -110,7 +112,7 @@ object QoreNotificationHelper {
         ensureChannels(context)
 
         val notification = NotificationCompat.Builder(context, CHANNEL_GOALS)
-            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setSmallIcon(SMALL_ICON_RES)
             .setLargeIcon(loadNotificationLargeIcon(context))
             .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle("Daily step goal reached!")
@@ -137,7 +139,7 @@ object QoreNotificationHelper {
         val cleanTitle = title.ifBlank { "QorePulse AI Coach" }
         val cleanShort = shortMessage.ifBlank { expandedText }
         val notification = NotificationCompat.Builder(context, CHANNEL_AI_COACH)
-            .setSmallIcon(R.drawable.ic_notification_logo)
+            .setSmallIcon(SMALL_ICON_RES)
             .setLargeIcon(loadNotificationLargeIcon(context))
             .setColor(NOTIFICATION_ACCENT_COLOR)
             .setContentTitle(cleanTitle)
@@ -160,7 +162,7 @@ object QoreNotificationHelper {
     private fun loadNotificationLargeIcon(context: Context): Bitmap? {
         return runCatching {
             val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-            BitmapFactory.decodeResource(context.resources, R.drawable.img_app_logo, opts)
+            BitmapFactory.decodeResource(context.resources, LARGE_ICON_RES, opts)
         }.getOrNull()
     }
 

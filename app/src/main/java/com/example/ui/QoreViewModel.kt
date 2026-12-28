@@ -362,6 +362,11 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     private val _vitalDetailAnchorDate = MutableStateFlow(LocalDate.now())
     val vitalDetailAnchorDate: StateFlow<LocalDate> = _vitalDetailAnchorDate.asStateFlow()
 
+    private val _currentToday = MutableStateFlow(LocalDate.now())
+    private val _isRefreshingHeartRate = MutableStateFlow(false)
+    private val _lastHeartRateRefreshMillis = MutableStateFlow<Long?>(null)
+    private var lastAutoHeartRateRefreshAtMs: Long = 0L
+
     private val _selectedDay = MutableStateFlow(LocalDate.now())
     val selectedDay: StateFlow<LocalDate> = _selectedDay.asStateFlow()
 
@@ -673,7 +678,10 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                     heartRate24h = HealthRepository.buildHeartRate24h(
                         hrSamples = hrSamples,
                         restingHrSamples = rhrSamples,
-                        preferredDate = bounds.end
+                        preferredDate = bounds.end,
+                        allowFallbackToLatestDay = bounds.start != bounds.end,
+                        minuteResolution = bounds.start == bounds.end,
+                        today = LocalDate.now()
                     ),
                     stressSeries = stressSeries,
                     restingHrSeries = toSeries(VitalType.RESTING_HR),
@@ -694,29 +702,88 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
         val mode: RangeMode,
         val anchor: LocalDate,
         val source: String?,
-        val unitSystem: UnitSystem
+        val unitSystem: UnitSystem,
+        val today: LocalDate,
+        val hcStatusMessage: String?,
+        val isRefreshing: Boolean,
+        val lastRefreshedMillis: Long?
     )
 
     // ── Reactive Drill-Down Vital Detail State (Day / Week / Month / Year + 7d + Donut) ───
     val vitalDetailState: StateFlow<VitalDetailUiState> = combine(
-        _selectedVitalDetail,
-        _vitalDetailRangeMode,
-        _vitalDetailAnchorDate,
-        selectedSourceFlow,
-        preferences.map { it.unitSystem }
-    ) { metric, mode, anchor, src, unitSystem ->
-        VitalDetailQuery(metric, mode, anchor, src, unitSystem)
+        combine(
+            _selectedVitalDetail,
+            _vitalDetailRangeMode,
+            _vitalDetailAnchorDate,
+            selectedSourceFlow,
+            preferences.map { it.unitSystem }
+        ) { metric, mode, anchor, src, unitSystem ->
+            Triple(Triple(metric, mode, anchor), src, unitSystem)
+        },
+        combine(
+            _currentToday,
+            _permissionState,
+            _isRefreshingHeartRate,
+            _lastHeartRateRefreshMillis
+        ) { today, permState, isRefreshing, lastRefreshed ->
+            Pair(Pair(today, permState.heartRateStatusMessage()), Pair(isRefreshing, lastRefreshed))
+        }
+    ) { primary, meta ->
+        val (metricModeAnchor, src, unitSystem) = primary
+        val (metric, mode, anchor) = metricModeAnchor
+        val (todayAndMsg, refreshInfo) = meta
+        VitalDetailQuery(
+            metric = metric,
+            mode = mode,
+            anchor = anchor,
+            source = src,
+            unitSystem = unitSystem,
+            today = todayAndMsg.first,
+            hcStatusMessage = todayAndMsg.second,
+            isRefreshing = refreshInfo.first,
+            lastRefreshedMillis = refreshInfo.second
+        )
     }.flatMapLatest { q ->
         val metric = q.metric ?: return@flatMapLatest kotlinx.coroutines.flow.flowOf(VitalDetailUiState())
         val mode = q.mode
         val anchor = q.anchor
         val src = q.source
         val unitSystem = q.unitSystem
-        val today = LocalDate.now()
+        val today = q.today
         val bounds = VitalDetailAnalyzer.boundsFor(mode, anchor)
-        val last7Bounds = DateRangeBounds(anchor.minusDays(6), anchor)
+        val last7Bounds = DateRangeBounds(today.minusDays(6), today)
+        val refreshedLabel = q.lastRefreshedMillis?.let { ms ->
+            java.time.Instant.ofEpochMilli(ms)
+                .atZone(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("h:mm:ss a", java.util.Locale.getDefault()))
+        }
 
         when (metric) {
+            VitalDetailMetric.HEART_RATE -> {
+                val queryBounds = if (mode == RangeMode.DAY) {
+                    // Pad by ±1 day so timezone/DST shifts never hide samples belonging to the local day window
+                    DateRangeBounds(bounds.start.minusDays(1), bounds.end.plusDays(1))
+                } else bounds
+                combine(
+                    repo.observeVitalsByType(VitalType.HEART_RATE, queryBounds, src),
+                    repo.observeVitalsByType(VitalType.HEART_RATE, last7Bounds, src),
+                    repo.observeVitalsByType(VitalType.RESTING_HR, queryBounds, src)
+                ) { periodSamples, last7Samples, rhrSamples ->
+                    VitalDetailAnalyzer.compute(
+                        metric = metric,
+                        rangeMode = mode,
+                        bounds = bounds,
+                        today = today,
+                        periodSamples = periodSamples,
+                        last7DaysSamples = last7Samples,
+                        unitSystem = unitSystem,
+                        restingHrSamples = rhrSamples,
+                        hcStatusMessage = q.hcStatusMessage,
+                        isRefreshing = q.isRefreshing,
+                        lastRefreshedLabel = refreshedLabel
+                    )
+                }
+            }
             VitalDetailMetric.STRESS -> combine(
                 repo.observeVitalsByType(VitalType.HRV_RMSSD, bounds, src),
                 repo.observeVitalsByType(VitalType.RESTING_HR, bounds, src),
@@ -882,10 +949,15 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun openVitalDetail(metric: VitalDetailMetric) {
+        val today = LocalDate.now()
+        _currentToday.value = today
         _selectedVitalDetail.value = metric
-        _vitalDetailRangeMode.value = RangeMode.WEEK
-        _vitalDetailAnchorDate.value = LocalDate.now()
+        _vitalDetailRangeMode.value = if (metric == VitalDetailMetric.HEART_RATE) RangeMode.DAY else RangeMode.WEEK
+        _vitalDetailAnchorDate.value = today
         _selectedTab.value = AppTab.VITALS
+        if (metric == VitalDetailMetric.HEART_RATE) {
+            refreshTodayHeartRateIfEligible(originLabel = "HeartRateOpen", force = false)
+        }
     }
 
     fun closeVitalDetail() {
@@ -893,15 +965,31 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun selectVitalDetailRangeMode(mode: RangeMode) {
+        val today = LocalDate.now()
+        _currentToday.value = today
         _vitalDetailRangeMode.value = mode
-        if (_vitalDetailAnchorDate.value.isAfter(LocalDate.now())) {
-            _vitalDetailAnchorDate.value = LocalDate.now()
+        if (_vitalDetailAnchorDate.value.isAfter(today)) {
+            _vitalDetailAnchorDate.value = today
+        }
+        if (_selectedVitalDetail.value == VitalDetailMetric.HEART_RATE &&
+            mode == RangeMode.DAY &&
+            _vitalDetailAnchorDate.value == today
+        ) {
+            refreshTodayHeartRateIfEligible(originLabel = "HeartRateDay", force = false)
         }
     }
 
     fun selectVitalDetailAnchorDate(date: LocalDate) {
         val today = LocalDate.now()
-        _vitalDetailAnchorDate.value = if (date.isAfter(today)) today else date
+        _currentToday.value = today
+        val clamped = if (date.isAfter(today)) today else date
+        _vitalDetailAnchorDate.value = clamped
+        if (_selectedVitalDetail.value == VitalDetailMetric.HEART_RATE &&
+            _vitalDetailRangeMode.value == RangeMode.DAY &&
+            clamped == today
+        ) {
+            refreshTodayHeartRateIfEligible(originLabel = "HeartRateToday", force = false)
+        }
     }
 
     fun shiftVitalDetailPeriod(forward: Boolean) {
@@ -915,7 +1003,82 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
             RangeMode.CUSTOM -> current.plusWeeks(step)
         }
         val today = LocalDate.now()
+        _currentToday.value = today
         _vitalDetailAnchorDate.value = if (forward && next.isAfter(today)) today else next
+    }
+
+    /**
+     * Checks whether the calendar date rolled past midnight and refreshes today's heart rate
+     * when the Heart Rate daily screen is active and viewing Today.
+     */
+    fun checkMidnightAndRefreshTodayHeartRate() {
+        val today = LocalDate.now()
+        val prevToday = _currentToday.value
+        if (today != prevToday) {
+            _currentToday.value = today
+            if (_vitalDetailAnchorDate.value == prevToday && _selectedVitalDetail.value == VitalDetailMetric.HEART_RATE) {
+                _vitalDetailAnchorDate.value = today
+            }
+        }
+        refreshTodayHeartRateIfEligible(originLabel = "HeartRateResume", force = false)
+    }
+
+    /**
+     * Lightweight, cooldown-gated Health Connect refresh for Today's heart rate readings.
+     * Never runs for historical dates, never spawns background polling, and respects
+     * Health Connect availability & HeartRateRecord permission state gracefully.
+     */
+    fun refreshTodayHeartRateIfEligible(
+        originLabel: String = "HeartRateLive",
+        force: Boolean = false
+    ) {
+        val today = LocalDate.now()
+        _currentToday.value = today
+        if (_selectedVitalDetail.value != VitalDetailMetric.HEART_RATE ||
+            _vitalDetailRangeMode.value != RangeMode.DAY ||
+            _vitalDetailAnchorDate.value != today
+        ) {
+            return
+        }
+        if (_isSyncing.value || _isRefreshingHeartRate.value) return
+
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastAutoHeartRateRefreshAtMs) < 60_000L) {
+            return
+        }
+
+        viewModelScope.launch {
+            _isRefreshingHeartRate.value = true
+            try {
+                val state = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repo.healthConnect.getPermissionState()
+                }
+                _permissionState.value = state
+                _hcAvailability.value = state.availability
+                _grantedPermissions.value = state.grantedPermissions.filter { it != backgroundReadPermission }.toSet()
+
+                val statusMsg = state.heartRateStatusMessage()
+                if (statusMsg != null) {
+                    if (force) {
+                        _snackbarEvents.emit(statusMsg)
+                    }
+                    return@launch
+                }
+
+                lastAutoHeartRateRefreshAtMs = System.currentTimeMillis()
+                val result = repo.syncFromHealthConnect(daysBack = 1L, originLabel = originLabel)
+                _lastSyncResult.value = result
+                _lastHeartRateRefreshMillis.value = result.timestampMillis
+                if (result.recordsSynced > 0) {
+                    com.example.widget.QoreWidgetUpdater.updateAllAsync(container.application)
+                }
+                if (force && result.status == com.example.data.model.SyncStatus.ERROR) {
+                    _snackbarEvents.emit(result.message)
+                }
+            } finally {
+                _isRefreshingHeartRate.value = false
+            }
+        }
     }
 
     fun selectDay(date: LocalDate) {
@@ -1505,19 +1668,26 @@ class QoreViewModel(private val container: AppContainer) : ViewModel() {
                 conversationHistory = existingHistory
             )) {
                 is AiCoachAskResult.Success -> {
-                    val savedSession = aiCoachHistory.appendExchange(
-                        sessionId = activeId,
-                        userText = clean,
-                        promptLabel = promptLabel,
-                        assistantText = res.reply.answer,
-                        timestampMillis = res.reply.timestampMillis
-                    )
-                    _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
-                        isAsking = false,
-                        activeSessionId = savedSession.id,
-                        activeReply = res.reply,
-                        askError = null
-                    )
+                    if (com.example.data.ai.isInvalidAssistantText(res.reply.answer)) {
+                        _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                            isAsking = false,
+                            askError = "OpenRouter returned an empty response. Please try again."
+                        )
+                    } else {
+                        val savedSession = aiCoachHistory.appendExchange(
+                            sessionId = activeId,
+                            userText = clean,
+                            promptLabel = promptLabel,
+                            assistantText = res.reply.answer,
+                            timestampMillis = res.reply.timestampMillis
+                        )
+                        _aiCoachRuntime.value = _aiCoachRuntime.value.copy(
+                            isAsking = false,
+                            activeSessionId = savedSession.id,
+                            activeReply = res.reply,
+                            askError = null
+                        )
+                    }
                 }
                 AiCoachAskResult.MissingApiKey -> {
                     _aiCoachRuntime.value = _aiCoachRuntime.value.copy(

@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.util.Log
 import com.example.data.db.QoreDao
 import com.example.data.model.ProfileAnalyzer
 import com.example.data.model.SleepStageBlock
@@ -414,7 +415,7 @@ class OpenRouterCoachService(
                         systemPrompt = systemPrompt,
                         userPrompt = userPrompt,
                         jsonMode = false,
-                        maxTokens = 380,
+                        maxTokens = DEFAULT_CHAT_MAX_TOKENS,
                         temperature = 0.65,
                         history = recentTurns
                     )
@@ -423,11 +424,20 @@ class OpenRouterCoachService(
                             .replace("**", "")
                             .replace("__", "")
                             .trim()
-                        if (cleaned.isNotEmpty()) {
+                        if (!isInvalidAssistantText(cleaned)) {
                             return@useAndClear Result.success(cleaned)
                         }
+                        lastError = OpenRouterRequestException(
+                            userMessage = "OpenRouter returned an empty response. Please try again.",
+                            retryNextModel = true,
+                            errorCode = "empty_response"
+                        )
                     } else {
-                        lastError = attempt.exceptionOrNull()
+                        val err = attempt.exceptionOrNull()
+                        lastError = err
+                        if (err is OpenRouterRequestException && !err.retryNextModel) {
+                            break
+                        }
                     }
                 }
                 Result.failure(lastError ?: IllegalStateException("OpenRouter free AI Coach request failed."))
@@ -486,7 +496,11 @@ class OpenRouterCoachService(
                 if (parsed.isSuccess) return parsed
                 lastError = parsed.exceptionOrNull()
             } else {
-                lastError = attempt.exceptionOrNull()
+                val err = attempt.exceptionOrNull()
+                lastError = err
+                if (err is OpenRouterRequestException && !err.retryNextModel) {
+                    break
+                }
             }
         }
         return Result.failure(lastError ?: IllegalStateException("OpenRouter AI Coach request failed."))
@@ -498,7 +512,7 @@ class OpenRouterCoachService(
         systemPrompt: String,
         userPrompt: String,
         jsonMode: Boolean = true,
-        maxTokens: Int = 700,
+        maxTokens: Int = DEFAULT_BRIEFING_MAX_TOKENS,
         temperature: Double = 0.35,
         history: List<AiCoachChatMessage> = emptyList()
     ): Result<String> {
@@ -516,6 +530,8 @@ class OpenRouterCoachService(
                         put("content", systemPrompt)
                     })
                     history.forEach { msg ->
+                        if (msg.text.isBlank()) return@forEach
+                        if (!msg.isUser && isInvalidAssistantText(msg.text)) return@forEach
                         put(JSONObject().apply {
                             put("role", if (msg.isUser) "user" else "assistant")
                             put("content", msg.text)
@@ -542,35 +558,88 @@ class OpenRouterCoachService(
                 readTimeoutMs = 30_000
             )
 
-            val status = response.statusCode
-            if (status !in 200..299) {
-                val safeErrMsg = SecretSanitizer.sanitize(
-                    parseOpenRouterErrorMessage(response.body, status),
-                    apiKey
+            when (val parsed = parseChatCompletionResponse(
+                statusCode = response.statusCode,
+                responseBody = response.body,
+                requestedModel = modelId,
+                apiKey = apiKey
+            )) {
+                is ChatCompletionParseResult.Success -> {
+                    logDiagnostic(
+                        isError = false,
+                        message = "status=${response.statusCode} model=${parsed.modelId} genId=${parsed.generationId ?: "none"} finish=${parsed.finishReason ?: "none"} outcome=ok"
+                    )
+                    Result.success(parsed.text)
+                }
+                is ChatCompletionParseResult.Failure -> {
+                    logDiagnostic(
+                        isError = true,
+                        message = "status=${response.statusCode} model=${parsed.modelId ?: modelId} genId=${parsed.generationId ?: "none"} finish=${parsed.finishReason ?: "none"} errorCode=${parsed.errorCode ?: "none"} retry=${parsed.retryNextModel}"
+                    )
+                    Result.failure(
+                        OpenRouterRequestException(
+                            userMessage = parsed.userMessage,
+                            retryNextModel = parsed.retryNextModel,
+                            errorCode = parsed.errorCode
+                        )
+                    )
+                }
+            }
+        } catch (e: UnknownHostException) {
+            logDiagnostic(true, "model=$modelId errorCode=unknown_host retry=false")
+            Result.failure(
+                OpenRouterRequestException(
+                    userMessage = "No internet connection or OpenRouter could not be reached.",
+                    retryNextModel = false,
+                    errorCode = "unknown_host"
                 )
-                return Result.failure(IllegalStateException(safeErrMsg))
-            }
-
-            val root = JSONObject(response.body)
-            val choices = root.optJSONArray("choices")
-            val message = choices?.optJSONObject(0)?.optJSONObject("message")
-            val content = message?.optString("content")?.trim().orEmpty()
-            if (content.isEmpty()) {
-                return Result.failure(IllegalStateException("OpenRouter returned an empty response."))
-            }
-            Result.success(content)
+            )
+        } catch (e: SocketTimeoutException) {
+            logDiagnostic(true, "model=$modelId errorCode=timeout retry=false")
+            Result.failure(
+                OpenRouterRequestException(
+                    userMessage = "Connection to OpenRouter timed out. Check your network and try again.",
+                    retryNextModel = false,
+                    errorCode = "timeout"
+                )
+            )
+        } catch (e: ConnectException) {
+            logDiagnostic(true, "model=$modelId errorCode=connect_failed retry=false")
+            Result.failure(
+                OpenRouterRequestException(
+                    userMessage = "Unable to connect to OpenRouter right now. Check your network.",
+                    retryNextModel = false,
+                    errorCode = "connect_failed"
+                )
+            )
+        } catch (e: IOException) {
+            logDiagnostic(true, "model=$modelId errorCode=io_error retry=false")
+            Result.failure(
+                OpenRouterRequestException(
+                    userMessage = "Network error while contacting OpenRouter. Please try again.",
+                    retryNextModel = false,
+                    errorCode = "io_error"
+                )
+            )
         } catch (e: Exception) {
+            logDiagnostic(true, "model=$modelId errorCode=unexpected retry=false")
             val safeMessage = SecretSanitizer.sanitize(e.localizedMessage, apiKey)
                 .ifBlank { "Unable to reach OpenRouter AI Coach." }
-            Result.failure(IllegalStateException(safeMessage))
+            Result.failure(
+                OpenRouterRequestException(
+                    userMessage = safeMessage,
+                    retryNextModel = false,
+                    errorCode = "unexpected"
+                )
+            )
         }
     }
 
     private fun parseOpenRouterErrorMessage(bodyText: String, status: Int): String {
         return runCatching {
-            JSONObject(bodyText).optJSONObject("error")?.optString("message")
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: "OpenRouter HTTP $status"
+            val errObj = JSONObject(bodyText).optJSONObject("error") ?: return@runCatching null
+            errObj.optCleanString("message")
+        }.getOrNull() ?: "OpenRouter HTTP $status"
     }
 
     private fun parseBriefingResponse(
@@ -598,18 +667,18 @@ class OpenRouterCoachService(
                 "Hello"
             }
 
-            val greeting = obj.optString("greeting").trim().ifEmpty { defaultGreeting }
-            val notificationTitle = obj.optString("notificationTitle").trim()
-                .ifEmpty { "$greeting · Daily Coach" }
+            val greeting = obj.optCleanString("greeting") ?: defaultGreeting
+            val notificationTitle = (obj.optCleanString("notificationTitle")
+                ?: "$greeting · Daily Coach")
                 .take(64)
-            val notificationMessage = obj.optString("notificationMessage").trim()
-                .ifEmpty { obj.optString("headline").trim() }
+            val headlineRaw = obj.optCleanString("headline")
+            val notificationMessage = (obj.optCleanString("notificationMessage")
+                ?: headlineRaw.orEmpty())
                 .take(190)
-            val headline = obj.optString("headline").trim()
-                .ifEmpty { notificationMessage }
-            val healthInsight = obj.optString("healthInsight").trim()
-            val activityAdvice = obj.optString("activityAdvice").trim()
-            val nutritionSummary = obj.optString("nutritionSummary").trim()
+            val headline = headlineRaw ?: notificationMessage
+            val healthInsight = obj.optCleanString("healthInsight").orEmpty()
+            val activityAdvice = obj.optCleanString("activityAdvice").orEmpty()
+            val nutritionSummary = obj.optCleanString("nutritionSummary").orEmpty()
 
             val foodsArr = obj.optJSONArray("suggestedFoods") ?: JSONArray()
             val foods = buildList {
@@ -773,8 +842,12 @@ class OpenRouterCoachService(
     }
 
     companion object {
+        private const val TAG = "OpenRouterCoach"
         const val OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
         const val OPENROUTER_KEY_CHECK_URL = "https://openrouter.ai/api/v1/key"
+        internal const val DEFAULT_CHAT_MAX_TOKENS = 1024
+        internal const val DEFAULT_BRIEFING_MAX_TOKENS = 1400
+
         // Strictly FREE OpenRouter models only (zero-cost router + :free fallbacks)
         private val OPENROUTER_MODEL_FALLBACKS = listOf(
             "openrouter/free",
@@ -789,5 +862,292 @@ class OpenRouterCoachService(
 
         const val BACKGROUND_SYNC_COOLDOWN_MILLIS = 45L * 60L * 1000L
         const val APP_OPEN_FRESHNESS_MILLIS = 2L * 60L * 60L * 1000L
+
+        internal fun logDiagnostic(isError: Boolean, message: String) {
+            runCatching {
+                if (isError) Log.w(TAG, message) else Log.i(TAG, message)
+            }
+        }
+
+        internal fun parseChatCompletionResponse(
+            statusCode: Int,
+            responseBody: String,
+            requestedModel: String,
+            apiKey: String = ""
+        ): ChatCompletionParseResult {
+            val root = runCatching { JSONObject(responseBody) }.getOrNull()
+            val generationId = root?.optCleanString("id")
+            val responseModel = root?.optCleanString("model") ?: requestedModel
+
+            if (statusCode !in 200..299) {
+                val topError = root?.optJSONObject("error")
+                val errCode = extractErrorCode(topError) ?: "http_$statusCode"
+                val rawErrMsg = topError?.optCleanString("message")
+                val safeDetail = rawErrMsg?.let { SecretSanitizer.sanitize(it, apiKey) }?.takeIf { it.isNotBlank() }
+                val (message, shouldRetry) = formatHttpOrProviderError(
+                    statusCode = statusCode,
+                    errorCode = errCode,
+                    detail = safeDetail,
+                    modelId = responseModel
+                )
+                return ChatCompletionParseResult.Failure(
+                    userMessage = message,
+                    errorCode = errCode,
+                    retryNextModel = shouldRetry,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            if (root == null) {
+                return ChatCompletionParseResult.Failure(
+                    userMessage = "OpenRouter returned an invalid response. Please try again.",
+                    errorCode = "invalid_json",
+                    retryNextModel = true,
+                    modelId = responseModel
+                )
+            }
+
+            // OpenRouter can return HTTP 200 with a top-level "error" object
+            val topError = root.optJSONObject("error")
+            if (topError != null) {
+                val errCode = extractErrorCode(topError) ?: "provider_error"
+                val rawErrMsg = topError.optCleanString("message")
+                val safeDetail = rawErrMsg?.let { SecretSanitizer.sanitize(it, apiKey) }?.takeIf { it.isNotBlank() }
+                val statusHint = errCode.toIntOrNull() ?: 0
+                val (message, shouldRetry) = formatHttpOrProviderError(
+                    statusCode = statusHint,
+                    errorCode = errCode,
+                    detail = safeDetail,
+                    modelId = responseModel
+                )
+                return ChatCompletionParseResult.Failure(
+                    userMessage = message,
+                    errorCode = errCode,
+                    retryNextModel = shouldRetry,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            val choices = root.optJSONArray("choices")
+            val firstChoice = choices?.optJSONObject(0)
+            if (firstChoice == null) {
+                return ChatCompletionParseResult.Failure(
+                    userMessage = "OpenRouter returned no reply choices from the model. Please try again.",
+                    errorCode = "no_choices",
+                    retryNextModel = true,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            val finishReason = firstChoice.optCleanString("finish_reason")
+            val choiceError = firstChoice.optJSONObject("error")
+            if (choiceError != null) {
+                val errCode = extractErrorCode(choiceError) ?: "choice_error"
+                val rawErrMsg = choiceError.optCleanString("message")
+                val safeDetail = rawErrMsg?.let { SecretSanitizer.sanitize(it, apiKey) }?.takeIf { it.isNotBlank() }
+                val statusHint = errCode.toIntOrNull() ?: 0
+                val (message, shouldRetry) = formatHttpOrProviderError(
+                    statusCode = statusHint,
+                    errorCode = errCode,
+                    detail = safeDetail,
+                    modelId = responseModel
+                )
+                return ChatCompletionParseResult.Failure(
+                    userMessage = message,
+                    errorCode = errCode,
+                    retryNextModel = shouldRetry,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            val messageObj = firstChoice.optJSONObject("message")
+            if (messageObj == null) {
+                return ChatCompletionParseResult.Failure(
+                    userMessage = "OpenRouter returned an empty message from the model. Please try again.",
+                    errorCode = "missing_message",
+                    retryNextModel = true,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            val extractedContent = extractMessageContent(messageObj)
+            if (extractedContent != null) {
+                return ChatCompletionParseResult.Success(
+                    text = extractedContent,
+                    modelId = responseModel,
+                    generationId = generationId,
+                    finishReason = finishReason
+                )
+            }
+
+            val toolCalls = messageObj.optJSONArray("tool_calls")
+            if ((toolCalls != null && toolCalls.length() > 0) || finishReason == "tool_calls") {
+                return ChatCompletionParseResult.Failure(
+                    userMessage = "The model returned tool calls, which QorePulse AI Coach does not support yet.",
+                    errorCode = "unsupported_tool_calls",
+                    retryNextModel = true,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            val refusal = messageObj.optCleanString("refusal")
+            if (refusal != null) {
+                val safeRefusal = SecretSanitizer.sanitize(refusal, apiKey)
+                return ChatCompletionParseResult.Failure(
+                    userMessage = safeRefusal.ifBlank { "The model declined to answer this request." },
+                    errorCode = "refusal",
+                    retryNextModel = false,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+
+            val hasReasoningOnly = messageObj.optCleanString("reasoning") != null ||
+                messageObj.optCleanString("reasoning_content") != null
+
+            return when (finishReason) {
+                "length" -> ChatCompletionParseResult.Failure(
+                    userMessage = if (hasReasoningOnly) {
+                        "The model ran out of response tokens while reasoning and did not return a reply. Please try again."
+                    } else {
+                        "The model reached its response limit before producing a reply. Please try again."
+                    },
+                    errorCode = if (hasReasoningOnly) "reasoning_length_limit" else "length_limit",
+                    retryNextModel = true,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+                "content_filter" -> ChatCompletionParseResult.Failure(
+                    userMessage = "The model response was blocked by a content filter.",
+                    errorCode = "content_filter",
+                    retryNextModel = false,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+                "error" -> ChatCompletionParseResult.Failure(
+                    userMessage = "The model provider encountered an error while generating a reply. Please try again.",
+                    errorCode = "finish_error",
+                    retryNextModel = true,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+                else -> ChatCompletionParseResult.Failure(
+                    userMessage = "OpenRouter returned an empty response from the model. Please try again.",
+                    errorCode = "empty_content",
+                    retryNextModel = true,
+                    finishReason = finishReason,
+                    generationId = generationId,
+                    modelId = responseModel
+                )
+            }
+        }
+
+        private fun extractMessageContent(messageObj: JSONObject): String? {
+            if (!messageObj.has("content") || messageObj.isNull("content")) return null
+            val raw = messageObj.opt("content") ?: return null
+            if (raw === JSONObject.NULL) return null
+            val text = when (raw) {
+                is String -> raw.trim()
+                is JSONArray -> {
+                    buildString {
+                        for (i in 0 until raw.length()) {
+                            val item = raw.opt(i) ?: continue
+                            when (item) {
+                                is String -> if (item.isNotBlank()) append(item)
+                                is JSONObject -> {
+                                    val partType = item.optCleanString("type")
+                                    if (partType == null || partType == "text") {
+                                        val partText = item.optCleanString("text", trim = false)
+                                        if (partText != null) append(partText)
+                                    }
+                                }
+                            }
+                        }
+                    }.trim()
+                }
+                else -> return null
+            }
+            return text.takeUnless { isInvalidAssistantText(it) }
+        }
+
+        private fun extractErrorCode(errorObj: JSONObject?): String? {
+            if (errorObj == null || !errorObj.has("code") || errorObj.isNull("code")) return null
+            val raw = errorObj.opt("code") ?: return null
+            if (raw === JSONObject.NULL) return null
+            return raw.toString().trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        }
+
+        private fun formatHttpOrProviderError(
+            statusCode: Int,
+            errorCode: String,
+            detail: String?,
+            modelId: String
+        ): Pair<String, Boolean> {
+            val lowerCode = errorCode.lowercase(Locale.US)
+            return when {
+                statusCode == 401 || statusCode == 403 -> {
+                    "Invalid or unauthorized OpenRouter API key. Verify your key in AI Coach Settings." to false
+                }
+                statusCode == 402 || lowerCode.contains("insufficient_credits") -> {
+                    val suffix = detail?.let { " ($it)" }.orEmpty()
+                    "Insufficient OpenRouter credits for this key.$suffix" to false
+                }
+                statusCode == 404 || lowerCode.contains("model_not_found") -> {
+                    "The model '$modelId' is invalid or unavailable right now." to true
+                }
+                statusCode == 429 || lowerCode.contains("rate_limit") -> {
+                    "OpenRouter rate limit reached. Please wait a moment and try again." to true
+                }
+                statusCode in 500..599 -> {
+                    "OpenRouter is temporarily unavailable (HTTP $statusCode). Please try again shortly." to true
+                }
+                !detail.isNullOrBlank() -> {
+                    detail to true
+                }
+                statusCode > 0 -> {
+                    "OpenRouter request failed (HTTP $statusCode). Please try again." to true
+                }
+                else -> {
+                    "OpenRouter reported a provider error ($errorCode). Please try again." to true
+                }
+            }
+        }
     }
 }
+
+internal sealed interface ChatCompletionParseResult {
+    data class Success(
+        val text: String,
+        val modelId: String,
+        val generationId: String?,
+        val finishReason: String?
+    ) : ChatCompletionParseResult
+
+    data class Failure(
+        val userMessage: String,
+        val errorCode: String?,
+        val retryNextModel: Boolean,
+        val finishReason: String? = null,
+        val generationId: String? = null,
+        val modelId: String? = null
+    ) : ChatCompletionParseResult
+}
+
+internal class OpenRouterRequestException(
+    val userMessage: String,
+    val retryNextModel: Boolean,
+    val errorCode: String? = null
+) : IllegalStateException(userMessage)

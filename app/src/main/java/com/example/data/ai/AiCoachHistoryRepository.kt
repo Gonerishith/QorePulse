@@ -38,6 +38,10 @@ class AiCoachHistoryRepository(context: Context) {
         timestampMillis: Long = System.currentTimeMillis()
     ): AiCoachChatSession = fileMutex.withLock {
         withContext(Dispatchers.IO) {
+            val cleanAssistant = assistantText.trim()
+            require(!isInvalidAssistantText(cleanAssistant)) {
+                "Refusing to persist an empty or invalid assistant response."
+            }
             val current = _sessions.value.ifEmpty { readFromDisk() }.toMutableList()
             val userMsg = AiCoachChatMessage(
                 id = UUID.randomUUID().toString(),
@@ -49,7 +53,7 @@ class AiCoachHistoryRepository(context: Context) {
             val botMsg = AiCoachChatMessage(
                 id = UUID.randomUUID().toString(),
                 isUser = false,
-                text = assistantText.trim(),
+                text = cleanAssistant,
                 timestampMillis = timestampMillis + 1L
             )
             val existingIdx = if (!sessionId.isNullOrBlank()) {

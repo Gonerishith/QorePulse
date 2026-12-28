@@ -26,8 +26,10 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1251,29 +1254,32 @@ fun DevicesScreen(
                         HorizontalDivider(color = c.outline.copy(alpha = 0.55f))
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "App Updates",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = c.ink
-                            )
-                            Surface(
-                                color = c.ghostTrack,
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = c.inkMuted,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
+                        // Premium App Updates Section
+                        val hasReadyUpdate = updateState.release != null
+                        val isCheckingUpdates = updateState.stage == UpdateStage.CHECKING
+                        val hasUpdateError = !updateState.errorMessage.isNullOrBlank() && !hasReadyUpdate
+                        val updateAccent = when {
+                            hasReadyUpdate || updateState.stage == UpdateStage.INSTALLED -> AccentEmerald
+                            isCheckingUpdates -> AccentSteps
+                            hasUpdateError -> AccentHeart
+                            else -> c.inkMuted
                         }
-                        val updateSubtitle = when {
+                        val updateBadgeText = when {
+                            isCheckingUpdates -> "CHECKING"
+                            hasReadyUpdate -> "UPDATE READY"
+                            updateState.stage == UpdateStage.INSTALLED -> "UPDATED"
+                            hasUpdateError -> "CHECK FAILED"
+                            preferences.lastUpdateCheckMillis != null -> "UP TO DATE"
+                            else -> "OTA"
+                        }
+                        val latestVersionText = updateState.release?.let { rel ->
+                            rel.versionName?.let { "v$it" } ?: rel.tagName
+                        } ?: if (preferences.lastUpdateCheckMillis != null && !hasUpdateError) {
+                            "v${BuildConfig.VERSION_NAME}"
+                        } else {
+                            "—"
+                        }
+                        val lastCheckedText = when {
                             !updateState.statusNote.isNullOrBlank() -> updateState.statusNote!!
                             preferences.lastUpdateCheckMillis != null -> {
                                 val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
@@ -1281,119 +1287,275 @@ fun DevicesScreen(
                             }
                             else -> "Checks ${preferences.githubRepoSlug} for signed updates"
                         }
-                        Text(
-                            text = updateSubtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                updateState.release != null -> AccentEmerald
-                                !updateState.errorMessage.isNullOrBlank() -> AccentHeart
-                                else -> c.inkMuted
-                            }
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+
+                        Surface(
+                            color = c.cardSubtle.copy(alpha = if (c.isDark) 0.52f else 0.78f),
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (hasReadyUpdate) AccentEmerald.copy(alpha = 0.42f) else c.outline.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            OutlinedTextField(
-                                value = githubRepoInput,
-                                onValueChange = { githubRepoInput = it },
-                                placeholder = { Text("Gonerishith/QorePulse") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("settings_github_repo_input")
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    haptics.confirm()
-                                    onSaveGithubRepo(githubRepoInput)
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .height(52.dp)
-                                    .testTag("settings_github_repo_save_btn")
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(14.dp)
                             ) {
-                                Text("Save", color = c.ink)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = "Auto-check updates on launch",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = c.ink
-                                )
-                                Text(
-                                    text = "Pop up automatically when a new GitHub Release is out",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = c.inkMuted
-                                )
-                            }
-                            Switch(
-                                checked = preferences.autoCheckUpdates,
-                                onCheckedChange = {
-                                    haptics.tick()
-                                    onToggleAutoCheckUpdates(it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = c.onActivePill,
-                                    checkedTrackColor = AccentEmerald
-                                ),
-                                modifier = Modifier.testTag("settings_auto_update_switch")
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        val hasReadyUpdate = updateState.release != null
-                        val isCheckingUpdates = updateState.stage == UpdateStage.CHECKING
-                        Button(
-                            onClick = {
-                                haptics.confirm()
-                                if (hasReadyUpdate) {
-                                    onOpenUpdateDialog()
-                                } else {
-                                    val typed = githubRepoInput.trim()
-                                    if (typed.isNotEmpty() && typed != preferences.githubRepoSlug) {
-                                        onSaveGithubRepo(typed)
-                                    } else {
-                                        onCheckForUpdates()
+                                // Header row with branded icon & live status pill
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(updateAccent.copy(alpha = if (c.isDark) 0.22f else 0.13f))
+                                        ) {
+                                            Icon(
+                                                imageVector = when {
+                                                    hasUpdateError -> Icons.Rounded.ErrorOutline
+                                                    hasReadyUpdate -> Icons.Rounded.SystemUpdate
+                                                    else -> Icons.Rounded.VerifiedUser
+                                                },
+                                                contentDescription = null,
+                                                tint = updateAccent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = "App Updates",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = c.ink
+                                            )
+                                            Text(
+                                                text = lastCheckedText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = when {
+                                                    hasReadyUpdate -> AccentEmerald
+                                                    hasUpdateError -> AccentHeart
+                                                    else -> c.inkMuted
+                                                }
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        color = updateAccent.copy(alpha = if (c.isDark) 0.20f else 0.12f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(0.5.dp, updateAccent.copy(alpha = 0.35f))
+                                    ) {
+                                        Text(
+                                            text = updateBadgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.5.sp
+                                            ),
+                                            color = updateAccent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
                                     }
                                 }
-                            },
-                            enabled = !isCheckingUpdates,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (hasReadyUpdate) AccentEmerald else c.ghostTrack,
-                                contentColor = if (hasReadyUpdate) c.onActivePill else c.ink
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_check_update_btn")
-                        ) {
-                            if (isCheckingUpdates) {
-                                CircularProgressIndicator(
-                                    color = c.ink,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Checking GitHub Releases…", color = c.ink)
-                            } else if (hasReadyUpdate) {
-                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Update to ${updateState.release?.tagName ?: "latest"}")
-                            } else {
-                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Check for updates")
+
+                                // Version summary strip (Installed vs Latest)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = c.card.copy(alpha = if (c.isDark) 0.72f else 0.90f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(0.5.dp, c.outline.copy(alpha = 0.45f)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                        ) {
+                                            Text(
+                                                text = "Installed",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = c.inkMuted
+                                            )
+                                            Text(
+                                                text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFeatureSettings = "tnum"
+                                                ),
+                                                color = c.ink
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        color = c.card.copy(alpha = if (c.isDark) 0.72f else 0.90f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(
+                                            0.5.dp,
+                                            if (hasReadyUpdate) AccentEmerald.copy(alpha = 0.45f) else c.outline.copy(alpha = 0.45f)
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                        ) {
+                                            Text(
+                                                text = "Latest",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (hasReadyUpdate) AccentEmerald else c.inkMuted
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                val latestBuild = updateState.release?.versionCode
+                                                Text(
+                                                    text = if (latestBuild != null) "$latestVersionText ($latestBuild)" else latestVersionText,
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    color = if (hasReadyUpdate) AccentEmerald else c.ink
+                                                )
+                                                if (!hasReadyUpdate && preferences.lastUpdateCheckMillis != null && !hasUpdateError) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = AccentEmerald,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Primary Check / Open Update CTA
+                                Button(
+                                    onClick = {
+                                        haptics.confirm()
+                                        if (hasReadyUpdate) {
+                                            onOpenUpdateDialog()
+                                        } else {
+                                            val typed = githubRepoInput.trim()
+                                            if (typed.isNotEmpty() && typed != preferences.githubRepoSlug) {
+                                                onSaveGithubRepo(typed)
+                                            } else {
+                                                onCheckForUpdates()
+                                            }
+                                        }
+                                    },
+                                    enabled = !isCheckingUpdates,
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (hasReadyUpdate) AccentEmerald else c.activePill,
+                                        contentColor = if (hasReadyUpdate) androidx.compose.ui.graphics.Color.White else c.onActivePill
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("settings_check_update_btn")
+                                ) {
+                                    if (isCheckingUpdates) {
+                                        CircularProgressIndicator(
+                                            color = c.onActivePill,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Checking for updates…")
+                                    } else if (hasReadyUpdate) {
+                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            "Update to ${updateState.release?.tagName ?: "latest"}",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Check for updates", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+
+                                HorizontalDivider(color = c.outline.copy(alpha = 0.45f))
+
+                                // Automatic update check toggle
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = "Auto-check on launch",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = c.ink
+                                        )
+                                        Text(
+                                            text = "Notify when a new signed GitHub release is published",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = c.inkMuted
+                                        )
+                                    }
+                                    Switch(
+                                        checked = preferences.autoCheckUpdates,
+                                        onCheckedChange = {
+                                            haptics.tick()
+                                            onToggleAutoCheckUpdates(it)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = c.onActivePill,
+                                            checkedTrackColor = AccentEmerald
+                                        ),
+                                        modifier = Modifier.testTag("settings_auto_update_switch")
+                                    )
+                                }
+
+                                // Source repository field
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Release repository",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = c.inkMuted
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = githubRepoInput,
+                                            onValueChange = { githubRepoInput = it },
+                                            placeholder = { Text("Gonerishith/QorePulse") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_github_repo_input")
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptics.confirm()
+                                                onSaveGithubRepo(githubRepoInput)
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .height(52.dp)
+                                                .testTag("settings_github_repo_save_btn")
+                                        ) {
+                                            Text("Save", color = c.ink)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

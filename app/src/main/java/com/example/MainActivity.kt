@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshHealthConnectStatus()
+        viewModel.checkMidnightAndRefreshTodayHeartRate()
         viewModel.bleRepo.refreshAdapterState()
         viewModel.onAppResumedForUpdate()
     }
@@ -683,7 +684,13 @@ fun QorePulseRoot(viewModel: QoreViewModel) {
                                     onBack = { viewModel.closeVitalDetail() },
                                     onSelectRangeMode = { viewModel.selectVitalDetailRangeMode(it) },
                                     onSelectAnchorDate = { viewModel.selectVitalDetailAnchorDate(it) },
-                                    onShiftPeriod = { viewModel.shiftVitalDetailPeriod(it) }
+                                    onShiftPeriod = { viewModel.shiftVitalDetailPeriod(it) },
+                                    onRefreshToday = { force ->
+                                        viewModel.refreshTodayHeartRateIfEligible(
+                                            originLabel = if (force) "HeartRateManual" else "HeartRateLive",
+                                            force = force
+                                        )
+                                    }
                                 )
                             } else {
                                 VitalsScreen(

@@ -106,11 +106,12 @@ fun VitalCurvedDateHeader(
     onBack: () -> Unit,
     onSelectRangeMode: (RangeMode) -> Unit,
     onSelectAnchorDate: (LocalDate) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    today: LocalDate = LocalDate.now(),
+    preferDayModeOnDateSelect: Boolean = false
 ) {
     val c = QoreTheme.colors
     val haptics = rememberQoreHaptics()
-    val today = remember { LocalDate.now() }
     var showDatePicker by remember { mutableStateOf(false) }
 
     // Keep toggle strictly Weekly or Monthly (Monthly stays active even while inspecting a specific day in that month)
@@ -132,6 +133,7 @@ fun VitalCurvedDateHeader(
     val latestOnSelectDate by rememberUpdatedState(onSelectAnchorDate)
     val latestOnSelectMode by rememberUpdatedState(onSelectRangeMode)
     val latestAnchorDate by rememberUpdatedState(anchorDate)
+    val latestPreferDayMode by rememberUpdatedState(preferDayModeOnDateSelect)
 
     val monthListState = rememberLazyListState(
         initialFirstVisibleItemIndex = (displayedYearMonth.monthValue - 1).coerceIn(0, 11)
@@ -207,7 +209,7 @@ fun VitalCurvedDateHeader(
                         haptics.tick()
                         latestOnSelectDate(picked)
                         latestOnSelectMode(
-                            if (activeTab == VitalHeaderTab.MONTHLY) RangeMode.DAY else RangeMode.WEEK
+                            if (activeTab == VitalHeaderTab.MONTHLY || latestPreferDayMode) RangeMode.DAY else RangeMode.WEEK
                         )
                     }
                 }
@@ -636,7 +638,7 @@ fun VitalCurvedDateHeader(
                                         programmaticJump = false
                                         latestOnSelectDate(date)
                                         latestOnSelectMode(
-                                            if (activeTab == VitalHeaderTab.MONTHLY) RangeMode.DAY else RangeMode.WEEK
+                                            if (activeTab == VitalHeaderTab.MONTHLY || latestPreferDayMode) RangeMode.DAY else RangeMode.WEEK
                                         )
                                     }
                                 }
@@ -709,7 +711,7 @@ fun VitalCurvedDateHeader(
                             displayedYearMonth = YearMonth.from(clamped)
                             onSelectAnchorDate(clamped)
                             onSelectRangeMode(
-                                if (activeTab == VitalHeaderTab.MONTHLY) RangeMode.DAY else RangeMode.WEEK
+                                if (activeTab == VitalHeaderTab.MONTHLY || preferDayModeOnDateSelect) RangeMode.DAY else RangeMode.WEEK
                             )
                         }
                         showDatePicker = false
@@ -727,7 +729,13 @@ fun VitalCurvedDateHeader(
                                 displayedYearMonth = YearMonth.from(today)
                                 onSelectAnchorDate(today)
                                 onSelectRangeMode(
-                                    if (activeTab == VitalHeaderTab.MONTHLY) RangeMode.MONTH else RangeMode.WEEK
+                                    if (preferDayModeOnDateSelect) {
+                                        RangeMode.DAY
+                                    } else if (activeTab == VitalHeaderTab.MONTHLY) {
+                                        RangeMode.MONTH
+                                    } else {
+                                        RangeMode.WEEK
+                                    }
                                 )
                                 showDatePicker = false
                             }

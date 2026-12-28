@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -413,79 +414,191 @@ class HealthRepository(
         }
 
         /**
-         * Builds a verified 24-hour heart rate curve for [preferredDate] (or the latest day with
-         * HR readings in [hrSamples] when browsing a multi-day range). Never invents readings;
-         * dense streams (>96 samples) are bucketed into 15-minute intervals preserving true min/max.
+         * Removes duplicate vital samples representing the exact same measurement instant,
+         * source package, and numeric value so repeated Health Connect refreshes never double-count.
+         */
+        fun deduplicateVitalSamples(samples: List<VitalSampleEntity>): List<VitalSampleEntity> {
+            if (samples.size <= 1) return samples
+            return samples.distinctBy { Triple(it.timestampMillis, it.sourcePackage, it.value) }
+        }
+
+        /**
+         * Builds a verified intraday heart rate curve for [preferredDate] (or the latest day with
+         * HR readings in [hrSamples] when [allowFallbackToLatestDay] is true). Never invents or
+         * interpolates missing readings.
+         *
+         * - Uses exact local-timezone `[dayStartMillis, dayEndMillis)` boundaries so midnight and
+         *   DST transitions (23h / 25h days) are handled accurately.
+         * - When [minuteResolution] is true, readings sharing the same local minute are grouped
+         *   strictly for visualization while preserving original min/max/avg/count and the exact
+         *   latest sample timestamp. Single-reading minutes retain their original timestamp.
+         * - When [allowFallbackToLatestDay] is false or [preferredDate] is in the future, returns
+         *   an empty dataset for [preferredDate] instead of leaking another day's readings.
          */
         fun buildHeartRate24h(
             hrSamples: List<VitalSampleEntity>,
             restingHrSamples: List<VitalSampleEntity>,
             preferredDate: LocalDate,
-            zoneId: ZoneId = ZoneId.systemDefault()
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            allowFallbackToLatestDay: Boolean = true,
+            minuteResolution: Boolean = false,
+            today: LocalDate = LocalDate.now(zoneId)
         ): HeartRate24hData {
-            if (hrSamples.isEmpty()) {
-                val rhrFallback = restingHrSamples
-                    .filter { it.dateIso == preferredDate.toString() }
+            val dedupedHr = deduplicateVitalSamples(hrSamples)
+            val dedupedRhr = deduplicateVitalSamples(restingHrSamples)
+
+            fun dayWindow(date: LocalDate): Triple<Long, Long, Float> {
+                val startMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+                val endMs = date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+                val hours = ((endMs - startMs).toFloat() / 3_600_000f).coerceIn(22f, 26f)
+                return Triple(startMs, endMs, hours)
+            }
+
+            fun resolveRestingHr(date: LocalDate, startMs: Long, endMs: Long): Double? {
+                val exactDay = dedupedRhr.filter { it.timestampMillis in startMs until endMs }
                     .maxByOrNull { it.timestampMillis }?.value
-                    ?: restingHrSamples.maxByOrNull { it.timestampMillis }?.value
-                return HeartRate24hData(date = preferredDate, restingHrBpm = rhrFallback)
+                    ?: dedupedRhr.filter { it.dateIso == date.toString() }
+                        .maxByOrNull { it.timestampMillis }?.value
+                return if (allowFallbackToLatestDay) {
+                    exactDay ?: dedupedRhr.maxByOrNull { it.timestampMillis }?.value
+                } else {
+                    exactDay
+                }
             }
 
-            val preferredIso = preferredDate.toString()
-            val byDate = hrSamples.groupBy { it.dateIso }
-            val targetIso = if (byDate.containsKey(preferredIso)) {
-                preferredIso
+            // Never fabricate or leak readings for future dates
+            if (preferredDate.isAfter(today)) {
+                val (_, _, futureHours) = dayWindow(preferredDate)
+                return HeartRate24hData(
+                    date = preferredDate,
+                    dayHours = futureHours,
+                    isMinuteResolution = minuteResolution,
+                    isToday = false
+                )
+            }
+
+            val preferredWindow = dayWindow(preferredDate)
+            val preferredDaySamples = dedupedHr
+                .filter { it.timestampMillis in preferredWindow.first until preferredWindow.second }
+                .sortedBy { it.timestampMillis }
+
+            val targetDate: LocalDate
+            val dayStartMillis: Long
+            val dayEndMillis: Long
+            val dayHours: Float
+            val daySamples: List<VitalSampleEntity>
+
+            if (preferredDaySamples.isNotEmpty() || !allowFallbackToLatestDay) {
+                targetDate = preferredDate
+                dayStartMillis = preferredWindow.first
+                dayEndMillis = preferredWindow.second
+                dayHours = preferredWindow.third
+                daySamples = preferredDaySamples
             } else {
-                byDate.keys.maxOrNull() ?: preferredIso
+                // Multi-day overview fallback: pick latest available non-future day in hrSamples
+                val latestSampleDate = dedupedHr
+                    .map { Instant.ofEpochMilli(it.timestampMillis).atZone(zoneId).toLocalDate() }
+                    .filter { !it.isAfter(today) }
+                    .maxOrNull()
+                if (latestSampleDate == null) {
+                    return HeartRate24hData(
+                        date = preferredDate,
+                        restingHrBpm = resolveRestingHr(preferredDate, preferredWindow.first, preferredWindow.second),
+                        dayHours = preferredWindow.third,
+                        isMinuteResolution = minuteResolution,
+                        isToday = preferredDate == today
+                    )
+                }
+                val fallbackWindow = dayWindow(latestSampleDate)
+                targetDate = latestSampleDate
+                dayStartMillis = fallbackWindow.first
+                dayEndMillis = fallbackWindow.second
+                dayHours = fallbackWindow.third
+                daySamples = dedupedHr
+                    .filter { it.timestampMillis in dayStartMillis until dayEndMillis }
+                    .sortedBy { it.timestampMillis }
             }
-            val targetDate = runCatching { LocalDate.parse(targetIso) }.getOrDefault(preferredDate)
-            val daySamples = byDate[targetIso].orEmpty().sortedBy { it.timestampMillis }
+
+            val isTargetToday = targetDate == today
+            val matchingRhr = resolveRestingHr(targetDate, dayStartMillis, dayEndMillis)
+
             if (daySamples.isEmpty()) {
-                return HeartRate24hData(date = targetDate)
+                return HeartRate24hData(
+                    date = targetDate,
+                    restingHrBpm = matchingRhr,
+                    dayHours = dayHours,
+                    isMinuteResolution = minuteResolution,
+                    isToday = isTargetToday
+                )
             }
 
-            val dayStartMillis = targetDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
-            val bucketMs = 15L * 60L * 1000L // 15 minutes
-
-            val points = if (daySamples.size > 96) {
-                daySamples
-                    .groupBy { ((it.timestampMillis - dayStartMillis).coerceAtLeast(0L)) / bucketMs }
-                    .toSortedMap()
-                    .values
-                    .map { bucket ->
-                        val avgTs = bucket.map { it.timestampMillis }.average().toLong()
-                        val values = bucket.map { it.value }
-                        val latestInBucket = bucket.maxByOrNull { it.timestampMillis }!!
+            val points = when {
+                minuteResolution -> {
+                    val minuteMs = 60_000L
+                    daySamples
+                        .groupBy { (it.timestampMillis - dayStartMillis) / minuteMs }
+                        .toSortedMap()
+                        .values
+                        .map { bucket ->
+                            val latestInBucket = bucket.maxByOrNull { it.timestampMillis }!!
+                            val ts = if (bucket.size == 1) {
+                                bucket.first().timestampMillis
+                            } else {
+                                latestInBucket.timestampMillis
+                            }
+                            val values = bucket.map { it.value }
+                            HeartRateTrendPoint(
+                                timestampMillis = ts,
+                                hourFraction = ((ts - dayStartMillis).toFloat() / 3_600_000f)
+                                    .coerceIn(0f, dayHours),
+                                avgBpm = values.average(),
+                                minBpm = values.minOrNull() ?: values.first(),
+                                maxBpm = values.maxOrNull() ?: values.first(),
+                                sampleCount = bucket.size,
+                                sourcePackage = latestInBucket.sourcePackage
+                            )
+                        }
+                }
+                daySamples.size > 96 -> {
+                    val bucketMs = 15L * 60L * 1000L // 15 minutes
+                    daySamples
+                        .groupBy { ((it.timestampMillis - dayStartMillis).coerceAtLeast(0L)) / bucketMs }
+                        .toSortedMap()
+                        .values
+                        .map { bucket ->
+                            val avgTs = bucket.map { it.timestampMillis }.average().toLong()
+                            val values = bucket.map { it.value }
+                            val latestInBucket = bucket.maxByOrNull { it.timestampMillis }!!
+                            HeartRateTrendPoint(
+                                timestampMillis = avgTs,
+                                hourFraction = ((avgTs - dayStartMillis).toFloat() / 3_600_000f)
+                                    .coerceIn(0f, dayHours),
+                                avgBpm = values.average(),
+                                minBpm = values.minOrNull() ?: values.first(),
+                                maxBpm = values.maxOrNull() ?: values.first(),
+                                sampleCount = bucket.size,
+                                sourcePackage = latestInBucket.sourcePackage
+                            )
+                        }
+                }
+                else -> {
+                    daySamples.map { sample ->
                         HeartRateTrendPoint(
-                            timestampMillis = avgTs,
-                            hourFraction = ((avgTs - dayStartMillis).toFloat() / 3_600_000f).coerceIn(0f, 24f),
-                            avgBpm = values.average(),
-                            minBpm = values.minOrNull() ?: values.first(),
-                            maxBpm = values.maxOrNull() ?: values.first(),
-                            sampleCount = bucket.size,
-                            sourcePackage = latestInBucket.sourcePackage
+                            timestampMillis = sample.timestampMillis,
+                            hourFraction = ((sample.timestampMillis - dayStartMillis).toFloat() / 3_600_000f)
+                                .coerceIn(0f, dayHours),
+                            avgBpm = sample.value,
+                            minBpm = sample.value,
+                            maxBpm = sample.value,
+                            sampleCount = 1,
+                            sourcePackage = sample.sourcePackage
                         )
                     }
-            } else {
-                daySamples.map { sample ->
-                    HeartRateTrendPoint(
-                        timestampMillis = sample.timestampMillis,
-                        hourFraction = ((sample.timestampMillis - dayStartMillis).toFloat() / 3_600_000f).coerceIn(0f, 24f),
-                        avgBpm = sample.value,
-                        minBpm = sample.value,
-                        maxBpm = sample.value,
-                        sampleCount = 1,
-                        sourcePackage = sample.sourcePackage
-                    )
                 }
             }
 
             val allValues = daySamples.map { it.value }
             val latestSample = daySamples.maxByOrNull { it.timestampMillis }!!
-            val matchingRhr = restingHrSamples
-                .filter { it.dateIso == targetIso }
-                .maxByOrNull { it.timestampMillis }?.value
-                ?: restingHrSamples.maxByOrNull { it.timestampMillis }?.value
 
             return HeartRate24hData(
                 date = targetDate,
@@ -496,7 +609,11 @@ class HealthRepository(
                 latestBpm = latestSample.value,
                 sampleCount = daySamples.size,
                 restingHrBpm = matchingRhr,
-                sourcePackage = latestSample.sourcePackage
+                sourcePackage = latestSample.sourcePackage,
+                dayHours = dayHours,
+                isMinuteResolution = minuteResolution,
+                isToday = isTargetToday,
+                latestTimestampMillis = latestSample.timestampMillis
             )
         }
 

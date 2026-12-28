@@ -23,13 +23,12 @@ data class FoodSuggestion(
 
     companion object {
         fun fromJsonObject(obj: JSONObject): FoodSuggestion? {
-            val name = obj.optString("foodName").trim()
-            if (name.isEmpty()) return null
+            val name = obj.optCleanString("foodName") ?: return null
             return FoodSuggestion(
-                mealTiming = obj.optString("mealTiming").trim().ifEmpty { "Daily" },
+                mealTiming = obj.optCleanString("mealTiming") ?: "Daily",
                 foodName = name,
-                portionNote = obj.optString("portionNote").trim().ifEmpty { "1 serving" },
-                benefitReason = obj.optString("benefitReason").trim()
+                portionNote = obj.optCleanString("portionNote") ?: "1 serving",
+                benefitReason = obj.optCleanString("benefitReason").orEmpty()
             )
         }
     }
@@ -172,20 +171,20 @@ data class AiCoachBriefing(
                     }
                 }
                 AiCoachBriefing(
-                    id = obj.optString("id").ifBlank { "coach_cached" },
+                    id = obj.optCleanString("id") ?: "coach_cached",
                     generatedAtMillis = obj.optLong("generatedAtMillis", 0L),
-                    generatedDateIso = obj.optString("generatedDateIso"),
-                    trigger = obj.optString("trigger", "app_open"),
-                    modelUsed = obj.optString("modelUsed"),
-                    greeting = obj.optString("greeting").ifBlank { "Hello" },
-                    notificationTitle = obj.optString("notificationTitle"),
-                    notificationMessage = obj.optString("notificationMessage"),
-                    headline = obj.optString("headline"),
-                    healthInsight = obj.optString("healthInsight"),
-                    activityAdvice = obj.optString("activityAdvice"),
-                    nutritionSummary = obj.optString("nutritionSummary"),
+                    generatedDateIso = obj.optCleanString("generatedDateIso").orEmpty(),
+                    trigger = obj.optCleanString("trigger") ?: "app_open",
+                    modelUsed = obj.optCleanString("modelUsed").orEmpty(),
+                    greeting = obj.optCleanString("greeting") ?: "Hello",
+                    notificationTitle = obj.optCleanString("notificationTitle").orEmpty(),
+                    notificationMessage = obj.optCleanString("notificationMessage").orEmpty(),
+                    headline = obj.optCleanString("headline").orEmpty(),
+                    healthInsight = obj.optCleanString("healthInsight").orEmpty(),
+                    activityAdvice = obj.optCleanString("activityAdvice").orEmpty(),
+                    nutritionSummary = obj.optCleanString("nutritionSummary").orEmpty(),
                     suggestedFoods = foods,
-                    metricsSnapshotNote = obj.optString("metricsSnapshotNote")
+                    metricsSnapshotNote = obj.optCleanString("metricsSnapshotNote").orEmpty()
                 )
             }.getOrNull()
         }
@@ -268,17 +267,16 @@ data class AiCoachChatMessage(
 
     companion object {
         fun fromJsonObject(obj: JSONObject): AiCoachChatMessage? {
-            val id = obj.optString("id").trim()
-            val text = obj.optString("text")
-            if (id.isEmpty() || text.isBlank()) return null
-            val fb = obj.optString("feedback").takeIf { it.isNotBlank() }?.let {
+            val id = obj.optCleanString("id") ?: return null
+            val text = obj.optCleanString("text", trim = false) ?: return null
+            val fb = obj.optCleanString("feedback")?.let {
                 runCatching { AiCoachFeedback.valueOf(it) }.getOrNull()
             }
             return AiCoachChatMessage(
                 id = id,
                 isUser = obj.optBoolean("isUser", false),
                 text = text,
-                promptLabel = obj.optString("promptLabel").takeIf { it.isNotBlank() },
+                promptLabel = obj.optCleanString("promptLabel"),
                 timestampMillis = obj.optLong("timestampMillis", 0L),
                 feedback = fb
             )
@@ -305,8 +303,7 @@ data class AiCoachChatSession(
 
     companion object {
         fun fromJsonObject(obj: JSONObject): AiCoachChatSession? {
-            val id = obj.optString("id").trim()
-            if (id.isEmpty()) return null
+            val id = obj.optCleanString("id") ?: return null
             val arr = obj.optJSONArray("messages") ?: JSONArray()
             val msgs = buildList {
                 for (i in 0 until arr.length()) {
@@ -316,7 +313,7 @@ data class AiCoachChatSession(
             }
             return AiCoachChatSession(
                 id = id,
-                title = obj.optString("title").trim().ifEmpty { "Coach chat" },
+                title = obj.optCleanString("title") ?: "Coach chat",
                 createdAtMillis = obj.optLong("createdAtMillis", 0L),
                 updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
                 messages = msgs
@@ -397,4 +394,28 @@ internal fun formatMinutesShort(minutes: Int?): String {
 internal fun formatDoubleRounded(value: Double?, suffix: String = ""): String {
     if (value == null) return "not recorded"
     return "${value.roundToInt()}$suffix"
+}
+
+/**
+ * Null-safe alternative to [JSONObject.optString].
+ * In Android's org.json, optString() returns the literal string "null" when a key maps to JSON null.
+ * This helper returns Kotlin null for missing keys, JSONObject.NULL, non-string null sentinels, or blank strings.
+ */
+internal fun JSONObject.optCleanString(key: String, trim: Boolean = true): String? {
+    if (!has(key) || isNull(key)) return null
+    val raw = opt(key) ?: return null
+    if (raw === JSONObject.NULL) return null
+    val text = when (raw) {
+        is String -> if (trim) raw.trim() else raw
+        else -> return null
+    }
+    return text.takeIf { it.isNotBlank() }
+}
+
+/**
+ * Guards against persisting or rendering empty/blank assistant output or the literal "null" sentinel.
+ */
+internal fun isInvalidAssistantText(text: String?): Boolean {
+    if (text.isNullOrBlank()) return true
+    return text.trim().equals("null", ignoreCase = true)
 }

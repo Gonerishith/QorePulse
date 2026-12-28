@@ -222,7 +222,11 @@ data class HeartRate24hData(
     val latestBpm: Double? = null,
     val sampleCount: Int = 0,
     val restingHrBpm: Double? = null,
-    val sourcePackage: String? = null
+    val sourcePackage: String? = null,
+    val dayHours: Float = 24f,
+    val isMinuteResolution: Boolean = false,
+    val isToday: Boolean = false,
+    val latestTimestampMillis: Long? = null
 )
 
 data class SyncResult(

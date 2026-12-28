@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import com.example.data.db.VitalSampleEntity
+import com.example.data.repository.HealthRepository
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -108,7 +109,8 @@ data class VitalReadingRow(
     val formattedValue: String,
     val dateIso: String,
     val timeLabel: String,
-    val sourceLabel: String
+    val sourceLabel: String,
+    val timestampMillis: Long = 0L
 )
 
 data class VitalDetailUiState(
@@ -126,7 +128,14 @@ data class VitalDetailUiState(
     val chartPoints: List<MetricSeriesPoint> = emptyList(),
     val last7DaysPoints: List<MetricSeriesPoint> = emptyList(),
     val tierSlices: List<VitalTierSlice> = emptyList(),
-    val recentReadings: List<VitalReadingRow> = emptyList()
+    val recentReadings: List<VitalReadingRow> = emptyList(),
+    val today: LocalDate = LocalDate.now(),
+    val isToday: Boolean = false,
+    val isFutureDate: Boolean = false,
+    val heartRate24h: HeartRate24hData? = null,
+    val hcStatusMessage: String? = null,
+    val isRefreshing: Boolean = false,
+    val lastRefreshedLabel: String? = null
 )
 
 object VitalDetailAnalyzer {
@@ -180,13 +189,49 @@ object VitalDetailAnalyzer {
         last7DaysSamples: List<VitalSampleEntity>,
         unitSystem: UnitSystem,
         isTemperatureDelta: Boolean = false,
-        zone: ZoneId = ZoneId.systemDefault()
+        zone: ZoneId = ZoneId.systemDefault(),
+        restingHrSamples: List<VitalSampleEntity> = emptyList(),
+        hcStatusMessage: String? = null,
+        isRefreshing: Boolean = false,
+        lastRefreshedLabel: String? = null
     ): VitalDetailUiState {
-        val sortedPeriod = periodSamples.sortedBy { it.timestampMillis }
+        val isDailyHeartRate = metric == VitalDetailMetric.HEART_RATE && rangeMode == RangeMode.DAY
+        val isFuture = bounds.start.isAfter(today)
+        val isTodaySelected = rangeMode == RangeMode.DAY && bounds.start == today
+
+        val dedupedPeriod = HealthRepository.deduplicateVitalSamples(periodSamples)
+        val dedupedLast7 = HealthRepository.deduplicateVitalSamples(last7DaysSamples)
+
+        // Exact local-timezone day filtering protects midnight and DST transitions (23h / 25h days)
+        val sortedPeriod = when {
+            isFuture -> emptyList()
+            isDailyHeartRate -> {
+                val dayStartMs = bounds.start.atStartOfDay(zone).toInstant().toEpochMilli()
+                val dayEndMs = bounds.start.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                dedupedPeriod
+                    .filter { it.timestampMillis in dayStartMs until dayEndMs }
+                    .sortedBy { it.timestampMillis }
+            }
+            else -> dedupedPeriod.sortedBy { it.timestampMillis }
+        }
+
         val values = sortedPeriod.map { it.value }
         val latest = sortedPeriod.lastOrNull()
         val timeFmt = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.getDefault())
+        val dailyHrTimeFmt = DateTimeFormatter.ofPattern("h:mm:ss a", Locale.getDefault())
         val shortTimeFmt = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+
+        val hr24hData = if (isDailyHeartRate) {
+            HealthRepository.buildHeartRate24h(
+                hrSamples = dedupedPeriod,
+                restingHrSamples = restingHrSamples,
+                preferredDate = bounds.start,
+                zoneId = zone,
+                allowFallbackToLatestDay = false,
+                minuteResolution = true,
+                today = today
+            )
+        } else null
 
         val chartPoints = buildRangeSeries(
             samples = sortedPeriod,
@@ -197,7 +242,7 @@ object VitalDetailAnalyzer {
 
         val last7Bounds = DateRangeBounds(today.minusDays(6), today)
         val last7Points = buildRangeSeries(
-            samples = last7DaysSamples,
+            samples = dedupedLast7,
             mode = RangeMode.WEEK,
             bounds = last7Bounds,
             zone = zone
@@ -209,21 +254,39 @@ object VitalDetailAnalyzer {
             isTemperatureDelta = isTemperatureDelta
         )
 
-        val recentRows = sortedPeriod
-            .asReversed()
-            .take(40)
-            .map { s ->
+        val recentRows = if (isDailyHeartRate) {
+            // Daily Heart Rate: chronological ascending order, exact local timestamp with seconds, no truncation
+            sortedPeriod.map { s ->
                 val localDt = Instant.ofEpochMilli(s.timestampMillis).atZone(zone)
                 VitalReadingRow(
                     id = s.sampleId,
                     value = s.value,
                     formattedValue = formatValue(metric, s.value, unitSystem, isTemperatureDelta),
-                    dateIso = s.dateIso,
-                    timeLabel = localDt.format(if (rangeMode == RangeMode.DAY) shortTimeFmt else timeFmt),
-                    sourceLabel = Formatters.formatSourceName(s.sourcePackage)
+                    dateIso = localDt.toLocalDate().toString(),
+                    timeLabel = localDt.format(dailyHrTimeFmt),
+                    sourceLabel = Formatters.formatSourceName(s.sourcePackage),
+                    timestampMillis = s.timestampMillis
                 )
             }
+        } else {
+            sortedPeriod
+                .asReversed()
+                .take(40)
+                .map { s ->
+                    val localDt = Instant.ofEpochMilli(s.timestampMillis).atZone(zone)
+                    VitalReadingRow(
+                        id = s.sampleId,
+                        value = s.value,
+                        formattedValue = formatValue(metric, s.value, unitSystem, isTemperatureDelta),
+                        dateIso = s.dateIso,
+                        timeLabel = localDt.format(if (rangeMode == RangeMode.DAY) shortTimeFmt else timeFmt),
+                        sourceLabel = Formatters.formatSourceName(s.sourcePackage),
+                        timestampMillis = s.timestampMillis
+                    )
+                }
+        }
 
+        val latestLabelFmt = if (isDailyHeartRate) dailyHrTimeFmt else timeFmt
         return VitalDetailUiState(
             metric = metric,
             isTemperatureDelta = isTemperatureDelta,
@@ -231,7 +294,7 @@ object VitalDetailAnalyzer {
             bounds = bounds,
             latestValue = latest?.value,
             latestTimestampLabel = latest?.let {
-                Instant.ofEpochMilli(it.timestampMillis).atZone(zone).format(timeFmt)
+                Instant.ofEpochMilli(it.timestampMillis).atZone(zone).format(latestLabelFmt)
             },
             sourceLabel = latest?.sourcePackage?.let { Formatters.formatSourceName(it) },
             avgValue = if (values.isNotEmpty()) values.average() else null,
@@ -241,7 +304,14 @@ object VitalDetailAnalyzer {
             chartPoints = chartPoints,
             last7DaysPoints = last7Points,
             tierSlices = tierSlices,
-            recentReadings = recentRows
+            recentReadings = recentRows,
+            today = today,
+            isToday = isTodaySelected,
+            isFutureDate = isFuture,
+            heartRate24h = hr24hData,
+            hcStatusMessage = hcStatusMessage,
+            isRefreshing = isRefreshing,
+            lastRefreshedLabel = lastRefreshedLabel
         )
     }
 

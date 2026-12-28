@@ -35,8 +35,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -112,13 +115,17 @@ private const val HOURS_IN_DAY = 24f
 fun HeartRate24hChartCard(
     data: HeartRate24hData,
     hrZones: List<HeartRateZone>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false
 ) {
     val c = QoreTheme.colors
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val points = data.points
     val hasData = points.isNotEmpty()
+    val dayHours = data.dayHours.coerceIn(22f, 26f)
+    val maxGapHours = if (data.isMinuteResolution) 0.25f else MAX_GAP_HOURS
 
     var selectedIndex by remember(data.date, points.size) { mutableIntStateOf(-1) }
     var isScrubbing by remember { mutableIntStateOf(0) } // >0 while actively dragging
@@ -168,12 +175,19 @@ fun HeartRate24hChartCard(
     val yMid = (yMin + yMax) / 2.0
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.getDefault()) }
-    val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()) }
+    val timeFormatter = remember(data.isMinuteResolution) {
+        DateTimeFormatter.ofPattern(
+            if (data.isMinuteResolution) "h:mm:ss a" else "h:mm a",
+            Locale.getDefault()
+        )
+    }
     val zoneId = remember { ZoneId.systemDefault() }
 
     val displayBpm = selectedPoint?.avgBpm ?: data.latestBpm
-    val displayTimeText = remember(selectedPoint, points) {
-        val ts = selectedPoint?.timestampMillis ?: points.maxByOrNull { it.timestampMillis }?.timestampMillis
+    val displayTimeText = remember(selectedPoint, data.latestTimestampMillis, points, timeFormatter) {
+        val ts = selectedPoint?.timestampMillis
+            ?: data.latestTimestampMillis
+            ?: points.maxByOrNull { it.timestampMillis }?.timestampMillis
         ts?.let { Instant.ofEpochMilli(it).atZone(zoneId).format(timeFormatter) }
     }
     val selectedZone = remember(selectedPoint, hrZones) {
@@ -231,17 +245,66 @@ fun HeartRate24hChartCard(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (data.isMinuteResolution) "Daily Heart Rate" else "24-Hour Heart Rate",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (data.isMinuteResolution) {
+                                    Surface(
+                                        color = if (data.isToday) {
+                                            AccentEmerald.copy(alpha = if (c.isDark) 0.22f else 0.14f)
+                                        } else {
+                                            c.cardSubtle
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(
+                                            0.5.dp,
+                                            if (data.isToday) AccentEmerald.copy(alpha = 0.45f) else c.outline
+                                        )
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        ) {
+                                            if (data.isToday) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(AccentEmerald)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (data.isToday) "LIVE" else "HISTORY",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    letterSpacing = 0.5.sp
+                                                ),
+                                                color = if (data.isToday) AccentEmerald else c.inkMuted,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Text(
-                                text = "24-Hour Heart Rate",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${data.date.format(dateFormatter)} · ${
-                                    data.sourcePackage?.let { Formatters.formatSourceName(it) } ?: "Health Connect"
-                                }",
+                                text = buildString {
+                                    append(data.date.format(dateFormatter))
+                                    if (data.isMinuteResolution) {
+                                        append(if (data.isToday) " · Today" else " · Historical")
+                                    }
+                                    append(" · ")
+                                    append(data.sourcePackage?.let { Formatters.formatSourceName(it) } ?: "Health Connect")
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = c.inkMuted,
                                 maxLines = 1,
@@ -249,7 +312,29 @@ fun HeartRate24hChartCard(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (onRefresh != null && data.isToday) {
+                        IconButton(
+                            onClick = onRefresh,
+                            enabled = !isRefreshing,
+                            modifier = Modifier.testTag("hr_daily_refresh_btn")
+                        ) {
+                            if (isRefreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AccentHeart
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh today's heart rate",
+                                    tint = c.inkMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
                     Column(horizontalAlignment = Alignment.End) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
@@ -298,7 +383,7 @@ fun HeartRate24hChartCard(
                     val plotW = (containerWidthPx - yAxisPx - padStartPx - padEndPx).coerceAtLeast(1f)
 
                     if (selectedPoint != null) {
-                        val anchorX = yAxisPx + padStartPx + (selectedPoint.hourFraction / HOURS_IN_DAY).coerceIn(0f, 1f) * plotW
+                        val anchorX = yAxisPx + padStartPx + (selectedPoint.hourFraction / dayHours).coerceIn(0f, 1f) * plotW
                         val desiredLeft = anchorX - tooltipWidthPx / 2f
                         val clampedLeft = desiredLeft
                             .coerceIn(0f, (containerWidthPx - tooltipWidthPx).coerceAtLeast(0f))
@@ -402,10 +487,11 @@ fun HeartRate24hChartCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (hasData) {
-                                    "Tap or drag across the curve to inspect readings"
-                                } else {
-                                    "Sync Pebble Qore via Health Connect to populate this 24h curve"
+                                text = when {
+                                    hasData && data.isMinuteResolution -> "Minute-level · Gaps show unrecorded minutes"
+                                    hasData -> "Tap or drag across the curve to inspect readings"
+                                    data.isToday -> "No readings recorded yet today · Pull or tap refresh"
+                                    else -> "No heart rate readings recorded for this date"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = c.inkMuted,
@@ -475,12 +561,12 @@ fun HeartRate24hChartCard(
                             .let { base ->
                                 if (hasData) {
                                     base
-                                        .pointerInput(points) {
+                                        .pointerInput(points, dayHours) {
                                             val padStartPx = padStartDp.toPx()
                                             val padEndPx = padEndDp.toPx()
                                             detectTapGestures { offset ->
                                                 val usableW = (size.width - padStartPx - padEndPx).coerceAtLeast(1f)
-                                                val hour = (((offset.x - padStartPx) / usableW) * HOURS_IN_DAY).coerceIn(0f, HOURS_IN_DAY)
+                                                val hour = (((offset.x - padStartPx) / usableW) * dayHours).coerceIn(0f, dayHours)
                                                 val nearestIdx = findNearestPointIndex(points, hour)
                                                 if (nearestIdx == selectedIndex) {
                                                     selectedIndex = -1
@@ -490,14 +576,14 @@ fun HeartRate24hChartCard(
                                                 }
                                             }
                                         }
-                                        .pointerInput(points) {
+                                        .pointerInput(points, dayHours) {
                                             val padStartPx = padStartDp.toPx()
                                             val padEndPx = padEndDp.toPx()
                                             detectHorizontalDragGestures(
                                                 onDragStart = { startOffset ->
                                                     isScrubbing = 1
                                                     val usableW = (size.width - padStartPx - padEndPx).coerceAtLeast(1f)
-                                                    val hour = (((startOffset.x - padStartPx) / usableW) * HOURS_IN_DAY).coerceIn(0f, HOURS_IN_DAY)
+                                                    val hour = (((startOffset.x - padStartPx) / usableW) * dayHours).coerceIn(0f, dayHours)
                                                     val nearestIdx = findNearestPointIndex(points, hour)
                                                     if (nearestIdx != selectedIndex) {
                                                         selectedIndex = nearestIdx
@@ -509,7 +595,7 @@ fun HeartRate24hChartCard(
                                                 onHorizontalDrag = { change, _ ->
                                                     change.consume()
                                                     val usableW = (size.width - padStartPx - padEndPx).coerceAtLeast(1f)
-                                                    val hour = (((change.position.x - padStartPx) / usableW) * HOURS_IN_DAY).coerceIn(0f, HOURS_IN_DAY)
+                                                    val hour = (((change.position.x - padStartPx) / usableW) * dayHours).coerceIn(0f, dayHours)
                                                     val nearestIdx = findNearestPointIndex(points, hour)
                                                     if (nearestIdx != selectedIndex) {
                                                         selectedIndex = nearestIdx
@@ -532,7 +618,7 @@ fun HeartRate24hChartCard(
                             val ySpan = (yMax - yMin).coerceAtLeast(1.0)
 
                             fun xForHour(hour: Float): Float =
-                                padStartPx + (hour / HOURS_IN_DAY).coerceIn(0f, 1f) * plotW
+                                padStartPx + (hour / dayHours).coerceIn(0f, 1f) * plotW
 
                             fun yForBpm(bpm: Double): Float {
                                 val frac = ((bpm - yMin) / ySpan).toFloat().coerceIn(0f, 1f)
@@ -553,8 +639,8 @@ fun HeartRate24hChartCard(
                                 )
                             }
 
-                            // Subtle vertical hour tick guides at 6a, 12p, 6p
-                            listOf(6f, 12f, 18f).forEach { h ->
+                            // Subtle vertical quarter-day tick guides
+                            listOf(dayHours * 0.25f, dayHours * 0.5f, dayHours * 0.75f).forEach { h ->
                                 val x = xForHour(h)
                                 drawLine(
                                     color = gridColor.copy(alpha = 0.28f),
@@ -581,12 +667,12 @@ fun HeartRate24hChartCard(
 
                             if (!hasData) return@Canvas
 
-                            // Split points into contiguous segments (break across > 90-min gaps)
+                            // Split points into contiguous segments (never bridge across missing intervals)
                             val segments = mutableListOf<List<HeartRateTrendPoint>>()
                             var currentSeg = mutableListOf<HeartRateTrendPoint>()
                             points.forEach { pt ->
                                 val prev = currentSeg.lastOrNull()
-                                if (prev != null && (pt.hourFraction - prev.hourFraction) > MAX_GAP_HOURS) {
+                                if (prev != null && (pt.hourFraction - prev.hourFraction) > maxGapHours) {
                                     segments += currentSeg
                                     currentSeg = mutableListOf(pt)
                                 } else {
@@ -706,6 +792,15 @@ fun HeartRate24hChartCard(
                                                 join = StrokeJoin.Round
                                             )
                                         )
+                                        if (data.isMinuteResolution && seg.size <= 180) {
+                                            coords.forEach { pt ->
+                                                drawCircle(
+                                                    color = AccentHeart,
+                                                    radius = 2.2.dp.toPx(),
+                                                    center = pt
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 

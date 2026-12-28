@@ -62,6 +62,18 @@ data class HealthPermissionState(
         get() = grantedPermissions.count { it != HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND }
     val hasAnyForeground: Boolean get() = foregroundGrantedCount > 0
     val hasAllForeground: Boolean get() = missingForegroundLabels.isEmpty() && availability == HealthConnectAvailability.AVAILABLE
+    val hasHeartRateReadPermission: Boolean
+        get() = grantedPermissions.contains(HealthPermission.getReadPermission(HeartRateRecord::class))
+
+    fun heartRateStatusMessage(): String? = when {
+        availability == HealthConnectAvailability.UNAVAILABLE ->
+            "Health Connect is unavailable on this device. Install or enable Health Connect to view live heart rate readings."
+        availability == HealthConnectAvailability.UPDATE_REQUIRED ->
+            "Health Connect needs an update from Google Play to refresh heart rate readings."
+        !hasHeartRateReadPermission ->
+            "Heart rate read permission is not granted in Health Connect. Grant permission in Devices to refresh today's readings."
+        else -> null
+    }
 }
 
 class HealthConnectManager(private val context: Context) {
