@@ -1,11 +1,11 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1.0",
-  "tagName": "v1.1.0",
-  "downloadUrl": "https://github.com/Gonerishith/QorePulse/releases/download/v1.1.0/QorePulse-v1.1.0-b2.apk",
-  "sha256": "345adc7896a1080db48f9e95647d5ae6b864e9fd520e2516a4f2945b7b620222",
-  "sizeBytes": 29753500,
-  "releaseNotes": "QorePulse v1.1.0 – First permanent-signed release.  Includes Android improvements, automatic update support, and local data storage.",
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "tagName": "v1.2.0",
+  "downloadUrl": "https://github.com/Gonerishith/QorePulse/releases/download/v1.2.0/QorePulse-v1.2.0-b3.apk",
+  "sha256": "988cf550290a6fef8ba330de68d7a7c3fd5fe4c8f55a45eecb576ceb165252e0",
+  "sizeBytes": 29786500,
+  "releaseNotes": "QorePulse v1.2.0 — Secure AI Coach BYOK Update\n\nWhat's New\n\n- Bring Your Own OpenRouter API Key (BYOK).\n- Secure local API key encryption using Android Keystore.\n- AI Coach API configuration and connection testing.\n- Privacy consent before AI requests.\n- Improved API key replacement and recovery.\n- Improved error handling and security.\n- Existing health data and AI Coach history preserved.\n\nPrivacy\n\nYour API key is encrypted and stored locally on your device. No shared API key or cloud database is required.",
   "mandatory": false,
-  "publishedAt": "2026-12-26T20:08:36Z"
+  "publishedAt": "2026-12-28T03:48:26Z"
 }
