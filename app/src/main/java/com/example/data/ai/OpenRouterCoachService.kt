@@ -81,22 +81,9 @@ class OpenRouterCoachService(
             val status = response.statusCode
             when {
                 status in 200..299 -> {
-                    val dataObj = runCatching {
-                        JSONObject(response.body).optJSONObject("data")
-                    }.getOrNull()
-                    val hasFiniteLimit = dataObj != null && !dataObj.isNull("limit")
-                    val hasRemaining = dataObj != null && !dataObj.isNull("limit_remaining")
-                    if (hasFiniteLimit && hasRemaining) {
-                        val limit = dataObj.optDouble("limit", 0.0)
-                        val remaining = dataObj.optDouble("limit_remaining", 1.0)
-                        if (limit > 0.0 && remaining <= 0.0) {
-                            return ApiKeyValidationResult.InsufficientCreditsOrLimit(
-                                "Your OpenRouter key is valid, but its credit limit has been reached."
-                            )
-                        }
-                    }
+                    // Key spending metadata does not establish free model availability.
                     ApiKeyValidationResult.Connected(
-                        summary = "Authenticated with OpenRouter. No health data was sent."
+                        summary = "Authenticated. Free models only. No health data was sent."
                     )
                 }
                 status == 401 || status == 403 -> {
@@ -407,40 +394,25 @@ class OpenRouterCoachService(
         val apiResult = withContext(Dispatchers.IO) {
             availableKey.useAndClear { keyChars ->
                 val apiKey = String(keyChars)
-                var lastError: Throwable? = null
-                for (modelId in OPENROUTER_MODEL_FALLBACKS) {
-                    val attempt = executeChatCompletion(
-                        apiKey = apiKey,
-                        modelId = modelId,
-                        systemPrompt = systemPrompt,
-                        userPrompt = userPrompt,
-                        jsonMode = false,
-                        maxTokens = DEFAULT_CHAT_MAX_TOKENS,
-                        temperature = 0.65,
-                        history = recentTurns
-                    )
-                    if (attempt.isSuccess) {
-                        val cleaned = stripMarkdownCodeFences(attempt.getOrThrow())
-                            .replace("**", "")
-                            .replace("__", "")
-                            .trim()
-                        if (!isInvalidAssistantText(cleaned)) {
-                            return@useAndClear Result.success(cleaned)
-                        }
-                        lastError = OpenRouterRequestException(
+                executeChatCompletion(
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    jsonMode = false,
+                    maxTokens = DEFAULT_CHAT_MAX_TOKENS,
+                    temperature = 0.65,
+                    history = recentTurns
+                ).mapCatching { raw ->
+                    val cleaned = stripMarkdownCodeFences(raw).replace("**", "").replace("__", "").trim()
+                    if (isInvalidAssistantText(cleaned)) {
+                        throw OpenRouterRequestException(
                             userMessage = "OpenRouter returned an empty response. Please try again.",
-                            retryNextModel = true,
+                            retryNextModel = false,
                             errorCode = "empty_response"
                         )
-                    } else {
-                        val err = attempt.exceptionOrNull()
-                        lastError = err
-                        if (err is OpenRouterRequestException && !err.retryNextModel) {
-                            break
-                        }
                     }
+                    cleaned
                 }
-                Result.failure(lastError ?: IllegalStateException("OpenRouter free AI Coach request failed."))
             }
         }
 
@@ -475,40 +447,23 @@ class OpenRouterCoachService(
         val systemPrompt = buildSystemPrompt()
         val userPrompt = buildUserPrompt(snapshot, todayIso, trigger)
 
-        var lastError: Throwable? = null
-        for (modelId in OPENROUTER_MODEL_FALLBACKS) {
-            val attempt = executeChatCompletion(
-                apiKey = apiKey,
-                modelId = modelId,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt
-            )
-            if (attempt.isSuccess) {
-                val rawContent = attempt.getOrThrow()
-                val parsed = parseBriefingResponse(
-                    rawContent = rawContent,
-                    modelUsed = modelId,
-                    trigger = trigger,
-                    generatedAtMillis = nowMillis,
-                    generatedDateIso = todayIso,
-                    snapshot = snapshot
-                )
-                if (parsed.isSuccess) return parsed
-                lastError = parsed.exceptionOrNull()
-            } else {
-                val err = attempt.exceptionOrNull()
-                lastError = err
-                if (err is OpenRouterRequestException && !err.retryNextModel) {
-                    break
-                }
-            }
-        }
-        return Result.failure(lastError ?: IllegalStateException("OpenRouter AI Coach request failed."))
+        val raw = executeChatCompletion(
+            apiKey = apiKey,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt
+        ).getOrElse { return Result.failure(it) }
+        return parseBriefingResponse(
+            rawContent = raw,
+            modelUsed = FREE_ROUTER,
+            trigger = trigger,
+            generatedAtMillis = nowMillis,
+            generatedDateIso = todayIso,
+            snapshot = snapshot
+        )
     }
 
     private fun executeChatCompletion(
         apiKey: String,
-        modelId: String,
         systemPrompt: String,
         userPrompt: String,
         jsonMode: Boolean = true,
@@ -516,6 +471,7 @@ class OpenRouterCoachService(
         temperature: Double = 0.35,
         history: List<AiCoachChatMessage> = emptyList()
     ): Result<String> {
+        val modelId = FREE_ROUTER
         return try {
             val payload = JSONObject().apply {
                 put("model", modelId)
@@ -848,13 +804,8 @@ class OpenRouterCoachService(
         internal const val DEFAULT_CHAT_MAX_TOKENS = 1024
         internal const val DEFAULT_BRIEFING_MAX_TOKENS = 1400
 
-        // Strictly FREE OpenRouter models only (zero-cost router + :free fallbacks)
-        private val OPENROUTER_MODEL_FALLBACKS = listOf(
-            "openrouter/free",
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
-            "z-ai/glm-5.3:free",
-            "nvidia/nemotron-3.5-super-vl:free"
-        )
+        // Both chat and briefings use one free route, with no app-side model retries.
+        private const val FREE_ROUTER = "openrouter/free"
 
         const val TRIGGER_BACKGROUND_SYNC = "background_sync"
         const val TRIGGER_APP_OPEN = "app_open"
@@ -1108,8 +1059,8 @@ class OpenRouterCoachService(
                 statusCode == 404 || lowerCode.contains("model_not_found") -> {
                     "The model '$modelId' is invalid or unavailable right now." to true
                 }
-                statusCode == 429 || lowerCode.contains("rate_limit") -> {
-                    "OpenRouter rate limit reached. Please wait a moment and try again." to true
+                statusCode == 429 || lowerCode == "429" || lowerCode.contains("rate_limit") -> {
+                    "OpenRouter is limiting free requests. Try again later." to false
                 }
                 statusCode in 500..599 -> {
                     "OpenRouter is temporarily unavailable (HTTP $statusCode). Please try again shortly." to true
